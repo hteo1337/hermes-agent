@@ -155,3 +155,21 @@ def test_update_and_upstream_network_calls_disable_terminal_prompts(monkeypatch,
         assert env["GIT_ASKPASS"] == "fixture-askpass", args
         assert env["GIT_CONFIG_COUNT"] == "1", args
         assert env["GIT_CONFIG_VALUE_0"] == "fixture-helper", args
+
+
+def test_update_check_fetch_timeout_reports_failure(monkeypatch, tmp_path):
+    """A stalled fetch in --check must fail rather than wait indefinitely."""
+    import subprocess
+    from hermes_cli import update_cmd_check
+
+    def stalled(cmd, **kwargs):
+        if cmd[1] == "fetch":
+            assert kwargs.get("timeout") == update_cmd.NETWORK_GIT_TIMEOUT_SECONDS
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", stalled)
+    result, ref = update_cmd_check.fetch_compare_branch(["git"], tmp_path, "main", [])
+    assert ref == "origin/main"
+    assert result.returncode != 0
+    assert "timed out" in result.stderr
