@@ -97,10 +97,15 @@ def _stable_api_key() -> str:
 
 @lru_cache(maxsize=16)
 def _direct_io_args(executable: Path) -> tuple[str, ...]:
-    """Select the loading option supported by this engine, including older pinned builds."""
+    """Select the loading option supported by this engine, including older pinned builds.
+
+    Cold engine launches can exceed 15 seconds even for --help. Keep the probe bounded,
+    but allow startup overhead rather than disabling an otherwise healthy local runtime.
+    Successful results are cached; failed probes remain retryable.
+    """
     result = subprocess.run([str(executable), "--help"], capture_output=True,
                             text=True, encoding="utf-8", errors="replace", check=True,
-                            timeout=15, cwd=str(executable.parent))
+                            timeout=60, cwd=str(executable.parent))
     help_text = result.stdout + result.stderr
     if "--load-mode" in help_text:
         return ("--load-mode", "dio")

@@ -54,11 +54,25 @@ def test_direct_io_probe_is_reused_for_the_same_engine(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
+def test_cold_engine_probe_allows_slow_startup(tmp_path, monkeypatch):
+    executable = tmp_path / "llama-server"
+
+    def run(argv, **kwargs):
+        # A cold launch measured 15.37s on macOS: the old 15s limit rejects it.
+        assert kwargs["timeout"] == 60
+        assert kwargs["check"] is True
+        assert kwargs["cwd"] == str(executable.parent)
+        return subprocess.CompletedProcess(argv, 0, "--load-mode MODE", "")
+
+    monkeypatch.setattr(supervisor.subprocess, "run", run)
+    assert supervisor._direct_io_args(executable) == ("--load-mode", "dio")
+
+
 def test_failed_engine_probe_can_be_retried(tmp_path, monkeypatch):
     executable = tmp_path / "llama-server"
 
     def fail(argv, **kwargs):
-        raise subprocess.TimeoutExpired(argv, 15)
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
     monkeypatch.setattr(supervisor.subprocess, "run", fail)
     with pytest.raises(subprocess.TimeoutExpired):
