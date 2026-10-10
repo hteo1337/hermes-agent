@@ -119,6 +119,7 @@ async function spawnFixture(launcher: 'setsid' | 'nohup', owned: boolean): Promi
   // real nohup with no setsid executable anywhere on the child's PATH.
   for (const tool of [
     'sh',
+    'bash',
     'python3',
     'mkdir',
     'dirname',
@@ -132,7 +133,12 @@ async function spawnFixture(launcher: 'setsid' | 'nohup', owned: boolean): Promi
     'ps',
     launcher
   ]) {
-    const executable: string = (await exec(`command -v ${tool}`, { shell })).stdout.trim()
+    const executable: string = (
+      await exec(tool === 'python3' ? 'python3 -c "import sys; print(sys.executable)"' : `command -v ${tool}`, {
+        shell
+      })
+    ).stdout.trim()
+
     await symlink(executable, path.join(bin, tool))
   }
 
