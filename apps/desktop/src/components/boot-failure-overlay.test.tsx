@@ -1,7 +1,23 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { en } from '@/i18n/en'
+import { resolveTranslations } from '@/i18n'
+
+const portalFixture = vi.hoisted(() => ({ portal: '' }))
+
+vi.mock('../../endpoints', async importOriginal => {
+  const original = await importOriginal<{ ENDPOINTS: Record<string, string> }>()
+
+  return {
+    ...original,
+    ENDPOINTS: {
+      ...original.ENDPOINTS,
+      get portal() {
+        return portalFixture.portal
+      }
+    }
+  }
+})
 import { $desktopBoot } from '@/store/boot'
 import { $notifications } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
@@ -9,6 +25,8 @@ import { $desktopOnboarding } from '@/store/onboarding'
 import { BootFailureOverlay } from './boot-failure-overlay'
 
 vi.mock('@/lib/docs', () => ({ DESKTOP_DOCS_URL: 'https://example.invalid/docs' }))
+
+const copy = resolveTranslations('en')
 
 // Remote-backend users hit a hard boot failure that isn't OAuth reauth (token
 // auth, wrong URL, unreachable host). The recovery screen must let them fix the
@@ -248,6 +266,7 @@ describe('BootFailureOverlay', () => {
   })
 
   it('recovers a cloud connection through the portal cascade instead of native OAuth', async () => {
+    portalFixture.portal = 'https://portal.example.invalid'
     const gatewayUrl = 'https://agent-1.agents.nousresearch.com'
     const logout = vi.fn().mockResolvedValue({ ok: true, connected: false })
     const nativeLogin = vi.fn().mockResolvedValue({ ok: true, connected: false })
@@ -290,6 +309,7 @@ describe('BootFailureOverlay', () => {
       expect(nativeLogin).not.toHaveBeenCalled()
     } finally {
       restore()
+      portalFixture.portal = ''
     }
   })
 
@@ -360,9 +380,7 @@ describe('BootFailureOverlay', () => {
       expect(screen.getByText(/reinstall the app to restore/i)).toBeTruthy()
 
       fireEvent.click(screen.getByRole('button', { name: /reinstall the app/i }))
-      await waitFor(() =>
-        expect(openExternal).toHaveBeenCalledWith('https://example.invalid/docs')
-      )
+      await waitFor(() => expect(openExternal).toHaveBeenCalledWith('https://example.invalid/docs'))
     } finally {
       restore()
     }
@@ -414,8 +432,8 @@ describe('BootFailureOverlay', () => {
         failure === 'thrown'
           ? 'installer permission denied'
           : failure === 'refused'
-            ? en.boot.failure.bundledReinstallHint
-            : en.boot.errors.ipcBridgeUnavailable
+            ? copy.boot.failure.bundledReinstallHint
+            : copy.boot.errors.ipcBridgeUnavailable
 
       await waitFor(() =>
         expect($notifications.get()).toEqual(

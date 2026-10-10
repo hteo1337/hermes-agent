@@ -4,6 +4,22 @@ import { isValidElement, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+const portalFixture = vi.hoisted(() => ({ portal: 'https://envoy.invalid' }))
+
+vi.mock('../../../../endpoints', async importOriginal => {
+  const original = await importOriginal<{ ENDPOINTS: Record<string, string> }>()
+
+  return {
+    ...original,
+    ENDPOINTS: {
+      ...original.ENDPOINTS,
+      get portal() {
+        return portalFixture.portal
+      }
+    }
+  }
+})
+
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -296,10 +312,18 @@ describe('free-tier Sign in in every interface mode', () => {
   }
 
   afterEach(() => {
+    portalFixture.portal = 'https://envoy.invalid'
     $freeTierStatus.set(null)
     $onboardingGate.set({ ...$onboardingGate.get(), phase: 'idle' })
     window.hermesDesktop = desktopBridge
     setInterfaceMode('advanced')
+  })
+
+  it('hides the Sign in chip when the portal is disabled', () => {
+    portalFixture.portal = ''
+    $freeTierStatus.set(freeTier(true))
+
+    expect(signInChipVisible()).toBe(false)
   })
 
   it.each(INTERFACE_MODES)('shows the Sign in chip to a signed-out free-tier user in %s mode', mode => {

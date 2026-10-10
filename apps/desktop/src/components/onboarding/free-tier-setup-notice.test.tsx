@@ -1,6 +1,22 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+const portalFixture = vi.hoisted(() => ({ portal: 'https://envoy.invalid' }))
+
+vi.mock('../../../endpoints', async importOriginal => {
+  const original = await importOriginal<{ ENDPOINTS: Record<string, string> }>()
+
+  return {
+    ...original,
+    ENDPOINTS: {
+      ...original.ENDPOINTS,
+      get portal() {
+        return portalFixture.portal
+      }
+    }
+  }
+})
+
 import { en } from '@/i18n/en'
 import { $freeTierStatus, freeTierSetupFailure } from '@/store/free-tier'
 import type { OnboardingContext } from '@/store/onboarding'
@@ -40,6 +56,7 @@ function ctxReturning(status: FreeTierStatus, provisioned?: FreeTierStatus): Onb
 }
 
 afterEach(() => {
+  portalFixture.portal = 'https://envoy.invalid'
   cleanup()
   $freeTierStatus.set(null)
   vi.restoreAllMocks()
@@ -58,6 +75,15 @@ describe('setupFailureCopy', () => {
 })
 
 describe('FreeTierSetupNotice', () => {
+  it('does not query or show the notice without a configured portal', () => {
+    portalFixture.portal = ''
+    const ctx = ctxReturning({ ...NO_IDENTITY, error_code: 'anon_gate_paused', retryable: true })
+    render(<FreeTierSetupNotice ctx={ctx} />)
+
+    expect(ctx.calls).not.toContain('free_tier.status')
+    expect(screen.queryByTestId('free-tier-setup-notice')).toBeNull()
+  })
+
   it('renders nothing when the backend reported no failure', async () => {
     const ctx = ctxReturning(NO_IDENTITY)
     render(<FreeTierSetupNotice ctx={ctx} />)

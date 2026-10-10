@@ -1,6 +1,22 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const portalFixture = vi.hoisted(() => ({ portal: 'https://envoy.invalid' }))
+
+vi.mock('../../../../../../endpoints', async importOriginal => {
+  const original = await importOriginal<{ ENDPOINTS: Record<string, string> }>()
+
+  return {
+    ...original,
+    ENDPOINTS: {
+      ...original.ENDPOINTS,
+      get portal() {
+        return portalFixture.portal
+      }
+    }
+  }
+})
+
 import { useStatusSnapshot } from '@/app/shell/hooks/use-status-snapshot'
 import { getStatus } from '@/hermes'
 import { $setupReadyTick } from '@/store/live-sync'
@@ -76,9 +92,21 @@ describe('handleLifecycleEvent setup.ready', () => {
   })
 
   afterEach(() => {
+    portalFixture.portal = 'https://envoy.invalid'
     cleanup()
     vi.restoreAllMocks()
     vi.useRealTimers()
+  })
+
+  it('claims setup.ready without querying free tier when the portal is disabled', async () => {
+    portalFixture.portal = ''
+    const requestGateway = await mountedStatusSnapshot()
+
+    expect(handleLifecycleEvent(setupReadyContext(true))).toBe(true)
+    await flushAsync()
+
+    expect(callsTo(requestGateway, 'free_tier.status')).toHaveLength(0)
+    expect(callsTo(requestGateway, 'setup.runtime_check')).toHaveLength(1)
   })
 
   it('claims the event and triggers one free-tier refresh plus one readiness evaluation from the active source', async () => {

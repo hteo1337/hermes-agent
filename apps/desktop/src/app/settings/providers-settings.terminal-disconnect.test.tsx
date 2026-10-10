@@ -6,6 +6,22 @@ import { ConfirmHost } from '@/components/confirm-host'
 import { $confirmRequest } from '@/store/confirm'
 import type { OAuthProvider } from '@/types/hermes'
 
+const portalFixture = vi.hoisted(() => ({ portal: 'https://envoy.invalid' }))
+
+vi.mock('../../../endpoints', async importOriginal => {
+  const original = await importOriginal<{ ENDPOINTS: Record<string, string> }>()
+
+  return {
+    ...original,
+    ENDPOINTS: {
+      ...original.ENDPOINTS,
+      get portal() {
+        return portalFixture.portal
+      }
+    }
+  }
+})
+
 const listOAuthProviders = vi.fn()
 const disconnectOAuthProvider = vi.fn()
 const startManualProviderOAuth = vi.fn()
@@ -62,6 +78,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  portalFixture.portal = 'https://envoy.invalid'
   cleanup()
   $confirmRequest.set(null)
   vi.clearAllMocks()
@@ -81,6 +98,28 @@ async function renderAccounts() {
 }
 
 describe('connected external provider row', () => {
+  it('hides the bundled portal account when its endpoint is disabled', async () => {
+    portalFixture.portal = ''
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        {
+          cli_command: 'hermes auth add nous',
+          disconnectable: true,
+          docs_url: '',
+          flow: 'device_code',
+          id: 'nous',
+          name: 'Nous Portal',
+          status: { logged_in: true }
+        }
+      ]
+    })
+
+    await renderAccounts()
+
+    expect(screen.queryByRole('button', { name: 'Remove Envoy Portal' })).toBeNull()
+    expect(disconnectOAuthProvider).not.toHaveBeenCalled()
+  })
+
   it('runs the terminal control as disconnect instead of starting sign-in', async () => {
     await renderAccounts()
 
@@ -109,7 +148,7 @@ describe('connected external provider row', () => {
     })
 
     await renderAccounts()
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove Nous Portal' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Envoy Portal' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }))
 
     await waitFor(() => expect(disconnectOAuthProvider).toHaveBeenCalled())

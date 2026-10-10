@@ -2,10 +2,21 @@ import { GatewayReauthRequiredError } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../../endpoints', async importOriginal => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  ENDPOINTS: { portal: 'https://portal.nousresearch.com', hubUrl: '', docsUrl: '', updateFeedUrl: '' }
-}))
+const portalFixture = vi.hoisted(() => ({ portal: 'https://portal.nousresearch.com' }))
+
+vi.mock('../../../endpoints', async importOriginal => {
+  const original = await importOriginal<{ ENDPOINTS: Record<string, string> }>()
+
+  return {
+    ...original,
+    ENDPOINTS: {
+      ...original.ENDPOINTS,
+      get portal() {
+        return portalFixture.portal
+      }
+    }
+  }
+})
 
 import { $notifications } from '@/store/notifications'
 import { deferred } from '@/test/deferred'
@@ -80,11 +91,21 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  portalFixture.portal = 'https://portal.nousresearch.com'
   cleanup()
   vi.clearAllMocks()
 })
 
 describe('GatewaySettings', () => {
+  it('hides the cloud mode when no portal is configured', async () => {
+    const view = render(<GatewaySettings />)
+    expect(await screen.findByRole('button', { name: /Cloud/ })).toBeTruthy()
+
+    portalFixture.portal = ''
+    view.rerender(<GatewaySettings />)
+    expect(screen.queryByRole('button', { name: /Cloud/ })).toBeNull()
+  })
+
   it('releases a pending save after a late probe invalidates its response', async () => {
     const saved = { ...localConnection, mode: 'remote', remoteUrl: 'https://a.example', remoteTokenSet: true }
     getConnectionConfig.mockResolvedValue(saved)
@@ -396,7 +417,7 @@ describe('GatewaySettings', () => {
       // The env override still owns the URL: the editor stays read-only.
       expect(((await screen.findByDisplayValue(envUrl)) as HTMLInputElement).disabled).toBe(true)
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Nous Research' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Envoy' }))
 
       await waitFor(() => expect(oauthLoginConnectionConfig).toHaveBeenCalledWith(envUrl))
     })
@@ -413,7 +434,7 @@ describe('GatewaySettings', () => {
       render(<GatewaySettings embedded />)
 
       expect(((await screen.findByDisplayValue(envUrl)) as HTMLInputElement).disabled).toBe(false)
-      expect(await screen.findByRole('button', { name: 'Sign in with Nous Research' })).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'Sign in with Envoy' })).toBeTruthy()
       expect(oauthLoginConnectionConfig).not.toHaveBeenCalled()
     })
   })

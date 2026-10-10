@@ -1,4 +1,20 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const portalFixture = vi.hoisted(() => ({ portal: 'https://envoy.invalid' }))
+
+vi.mock('../../../endpoints', async importOriginal => {
+  const original = await importOriginal<{ ENDPOINTS: Record<string, string> }>()
+
+  return {
+    ...original,
+    ENDPOINTS: {
+      ...original.ENDPOINTS,
+      get portal() {
+        return portalFixture.portal
+      }
+    }
+  }
+})
 
 import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/free-tier'
 import { $desktopOnboarding, refreshOnboarding } from '@/store/onboarding'
@@ -31,11 +47,20 @@ function gatewayReturning(freeTier: FreeTierStatus, route = true) {
 }
 
 afterEach(() => {
+  portalFixture.portal = 'https://envoy.invalid'
   $freeTierStatus.set(null)
   $freeTierRoute.set(null)
 })
 
 describe('free-tier introduction branch table', () => {
+  it('keeps the introduction disabled when no portal is configured', async () => {
+    portalFixture.portal = ''
+    await refreshOnboarding({ requestGateway: gatewayReturning(READY) })
+
+    expect($desktopOnboarding.get().freeTierReady).toBe(false)
+    expect(freeTierStripPending($freeTierStatus.get(), $freeTierRoute.get())).toBe(false)
+  })
+
   it('opens the ready screen when the free tier is the route inference runs on', async () => {
     await refreshOnboarding({ requestGateway: gatewayReturning(READY) })
 
