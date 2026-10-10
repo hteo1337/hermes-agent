@@ -17,6 +17,15 @@ import { Download, Loader2, PawPrint, Pencil, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { selectableCardClass } from '@/lib/selectable-card'
 import { cn } from '@/lib/utils'
+import {
+  $localPetId,
+  $localPets,
+  clearLocalPet,
+  localGalleryPets,
+  localPetThumbDataUrl,
+  refreshLocalPets,
+  selectLocalPet
+} from '@/store/local-pets'
 import { $petInfo, $petRoam, setPetRoam } from '@/store/pet'
 import {
   $petBusy,
@@ -54,6 +63,8 @@ export function PetSettings() {
   const { requestGateway } = useGatewayRequest()
   const gatewayState = useStore($gatewayState)
   const gallery = useStore($petGallery)
+  const localPets = useStore($localPets)
+  const localPetId = useStore($localPetId)
   const status = useStore($petGalleryStatus)
   const error = useStore($petGalleryError)
   const busySlug = useStore($petBusy)
@@ -66,6 +77,10 @@ export function PetSettings() {
   const scale = petInfo.scale ?? PET_SCALE_DEFAULT
 
   useEffect(() => {
+    void refreshLocalPets()
+  }, [])
+
+  useEffect(() => {
     if (gatewayState !== 'open') {
       return
     }
@@ -73,12 +88,19 @@ export function PetSettings() {
     void loadPetGallery(requestGateway)
   }, [gatewayState, requestGateway])
 
-  const enabled = gallery?.enabled ?? false
-  const active = gallery?.active ?? ''
-  const pets = gallery?.pets ?? []
+  const combined = localGalleryPets(gallery)
+  const enabled = combined.enabled
+  const active = combined.active
+  const pets = combined.pets
   const staleBackend = status === 'stale'
 
   const selectPet = (slug: string) => {
+    if (localPets.some(pet => pet.id === slug)) {
+      void selectLocalPet(slug).then(ok => ok && triggerHaptic('crisp'))
+
+      return
+    }
+
     void adoptPet(requestGateway, slug, copy.adoptFailed(slug)).then(ok => ok && triggerHaptic('crisp'))
   }
 
@@ -104,6 +126,17 @@ export function PetSettings() {
   }
 
   const toggle = (on: boolean) => {
+    if (!on && localPetId) {
+      clearLocalPet()
+      void setPetEnabled(requestGateway, false, {
+        noneAvailable: copy.noneAvailable,
+        fallback: copy.turnOffFailed
+      })
+      triggerHaptic('crisp')
+
+      return
+    }
+
     void setPetEnabled(requestGateway, on, {
       noneAvailable: copy.noneAvailable,
       fallback: on ? copy.turnOnFailed : copy.turnOffFailed
@@ -112,7 +145,7 @@ export function PetSettings() {
 
   // The petdex catalog is thousands of entries, so rank + cap how many render.
   const RENDER_CAP = 60
-  const sorted = rankedGalleryPets(gallery, query)
+  const sorted = rankedGalleryPets(combined, query)
   const shown = sorted.slice(0, RENDER_CAP)
 
   return (
@@ -183,7 +216,9 @@ export function PetSettings() {
                           >
                             <PetThumb
                               alt={pet.displayName}
-                              load={(slug, url) => loadPetThumb(requestGateway, slug, url)}
+                              load={(slug, url) =>
+                                pet.local ? localPetThumbDataUrl(slug) : loadPetThumb(requestGateway, slug, url)
+                              }
                               slug={pet.slug}
                               url={pet.spritesheetUrl}
                             />
@@ -205,7 +240,7 @@ export function PetSettings() {
                             </span>
                             {isBusy && <Loader2 className="size-4 shrink-0 animate-spin text-(--ui-text-tertiary)" />}
                           </button>
-                          {!isBusy && (pet.installed || pet.generated) && (
+                          {!pet.local && !isBusy && (pet.installed || pet.generated) && (
                             <div className="absolute right-1.5 top-1.5 flex gap-1 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">
                               {pet.generated && (
                                 <PetAction

@@ -2,13 +2,16 @@ import { atom } from 'nanostores'
 
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { normalize } from '@/lib/text'
+import { clearLocalPet } from '@/store/local-pets'
 import {
   $petInfo,
+  hasLocalPetInfo,
   hasPetSpriteForMeta,
   mergePetInfoMeta,
   type PetInfo,
   type PetInfoMeta,
   petProfile,
+  setLocalPetInfo,
   setPetInfo
 } from '@/store/pet'
 
@@ -39,6 +42,7 @@ export interface GalleryPet {
   curated?: boolean
   /** Hatched locally by the user (createdBy=generator) — badged + ranked first. */
   generated?: boolean
+  local?: boolean
 }
 
 export interface PetGallery {
@@ -319,6 +323,7 @@ async function mutate(
 export function adoptPet(request: GatewayRequest, slug: string, fallback: string): Promise<boolean> {
   return mutate(slug, fallback, request, async () => {
     await petRpc(request, 'pet.select', { slug })
+    clearLocalPet()
     patchGallery(g => ({
       ...g,
       enabled: true,
@@ -398,6 +403,12 @@ let scalePersist: ReturnType<typeof setTimeout> | undefined
  */
 export function setPetScale(request: GatewayRequest, scale: number): void {
   const next = clampPetScale(scale)
+
+  if (hasLocalPetInfo()) {
+    setLocalPetInfo({ ...$petInfo.get(), scale: next })
+
+    return
+  }
 
   setPetInfo({ ...$petInfo.get(), scale: next })
 

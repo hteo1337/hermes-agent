@@ -182,7 +182,21 @@ export const flashPetActivity = (next: Partial<PetActivity>, ms = 1600) => {
   flashTimer = setTimeout(() => setPetActivity({ celebrate: false, error: false, justCompleted: false }), ms)
 }
 
-export const setPetInfo = (info: PetInfo) => $petInfo.set(info)
+let backendPetInfo: PetInfo = { enabled: false }
+let localPetInfo: PetInfo | null = null
+
+export const setPetInfo = (info: PetInfo) => {
+  backendPetInfo = info
+  $petInfo.set(localPetInfo ?? info)
+}
+
+/** A device-local skin wins over gateway pet.info until the user leaves it. */
+export const setLocalPetInfo = (info: PetInfo | null) => {
+  localPetInfo = info
+  $petInfo.set(info ?? backendPetInfo)
+}
+
+export const hasLocalPetInfo = () => localPetInfo !== null
 
 /**
  * Resolve the live activity state from the dedicated activity atom, falling back

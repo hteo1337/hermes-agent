@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { $gateway } from '@/store/gateway'
 import * as prompts from '@/store/prompts'
 
-import { answerPetChip, petChipsFrom } from './pet-chips'
+import { $petChips, answerPetChip, petChipsFrom, startPetChipSync } from './pet-chips'
 
 vi.mock('@/store/prompts', async importOriginal => ({
   ...(await importOriginal<typeof prompts>()),
@@ -72,5 +72,25 @@ describe('answerPetChip', () => {
         .get()
         .map(item => item.requestId)
     ).toContain('r1')
+  })
+
+  it('clears a shown chip after another client resolves the backend queue without answering twice', async () => {
+    vi.useFakeTimers()
+
+    const request = vi.fn(async (method: string) =>
+      method === 'approval.pending' ? { approvals: [] } : { acknowledged: true }
+    )
+
+    $gateway.set({ request } as never)
+    prompts.setApprovalRequest(ask('s1', 'external'))
+    expect($petChips.get().some(chip => chip.requestId === 'external')).toBe(true)
+
+    const stop = startPetChipSync()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect($petChips.get().some(chip => chip.requestId === 'external')).toBe(false)
+    expect(await answerPetChip('s1', 'external', 'deny')).toBe(false)
+    expect(request.mock.calls.filter(([method]) => method === 'approval.respond')).toHaveLength(0)
+    stop()
+    vi.useRealTimers()
   })
 })

@@ -4,7 +4,7 @@ import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { prefersReducedMotion } from '@/hooks/use-media-query'
 import { persistBoolean, persistString, storedBoolean, storedString } from '@/lib/storage'
 import { $petActivity, $petInfo, $petUnread, clearPetUnread, type PetActivity, type PetInfo } from '@/store/pet'
-import { $petChips, answerPetChip, type PetChip } from '@/store/pet-chips'
+import { $petChips, answerPetChip, type PetChip, startPetChipSync } from '@/store/pet-chips'
 
 /**
  * Controller for the pop-out pet overlay (main-renderer side).
@@ -140,6 +140,7 @@ export function overlayWindowSize(frameW: number, frameH: number, scale: number)
 }
 
 let stateUnsubs: Array<() => void> = []
+let stopChipSync: (() => void) | null = null
 let controlUnsub: (() => void) | null = null
 let submitHandler: ((text: string) => void) | null = null
 let openAppHandler: (() => void) | null = null
@@ -177,6 +178,7 @@ function startStateMirror(): void {
     $petReaction.subscribe(pushNow),
     $petChips.subscribe(pushNow)
   ]
+  stopChipSync = startPetChipSync()
 }
 
 function stopStateMirror(): void {
@@ -185,6 +187,8 @@ function stopStateMirror(): void {
   }
 
   stateUnsubs = []
+  stopChipSync?.()
+  stopChipSync = null
 }
 
 // Undoes the optimistic active/mirror start when main rejects or fails the

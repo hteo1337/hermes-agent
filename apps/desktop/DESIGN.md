@@ -577,3 +577,7 @@ The detailed state contract lives in the scoped
 
 ## Envoy residual brand acceptance (2026-10-10)
 Appearance lists the gold/navy preset as Classic Gold. Backend descriptions and errors use Envoy naming while commands and paths retain their literal protocol spelling. With no portal endpoint, account sign-in, billing and free-tier offers do not appear or act; with an endpoint, the offer reads Envoy Portal. About shows Envoy's version and a single NOTICE-derived MIT attribution, without exposing the backend checkout path. All states keep keyboard access, visible focus and existing responsive layout.
+
+## Local pet and approval chip acceptance (2026-10-10)
+
+Journey: Settings > Appearance > Pet combines valid device-local skins with petdex entries in one searchable list. A local row uses its manifest display name, an atlas preview, and an active selection state; choosing it shows the same sprite in chat and the pet overlay without backend installation. Empty and error states must distinguish no matches from an unavailable petdex; local skins remain visible when petdex is offline. Search, keyboard button activation, focus, touch targets, reduced motion, and narrow grid widths follow the existing Settings picker patterns and tokens. A removed or invalid local atlas cannot render or be selected. An approval chip mirrors the backend queue and disappears promptly when another client resolves the request; its buttons must not send a second answer after reconciliation.

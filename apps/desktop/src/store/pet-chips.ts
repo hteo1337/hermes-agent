@@ -6,6 +6,7 @@ import {
   answerApproval,
   type ApprovalRequest,
   clearApprovalRequest,
+  replayPendingApproval,
   sessionApprovalRequests
 } from '@/store/prompts'
 import { $sessions } from '@/store/session'
@@ -70,6 +71,50 @@ export function petChipsFrom(
 }
 
 export const $petChips = computed([$workingSessionIds, $approvalRequests, $sessions], petChipsFrom)
+
+/** Reconcile only while the detached overlay is showing an approval. Another
+ * client can resolve the backend queue without an event on this renderer's
+ * socket; the normal session.info replay may arrive after the chip is stale. */
+export function startPetChipSync(): () => void {
+  let busy = false
+  let stopped = false
+
+  const tick = async () => {
+    if (busy || stopped) {
+      return
+    }
+
+    const gateway = $gateway.get()
+
+    const sessions = [
+      ...new Set(
+        $petChips
+          .get()
+          .filter(chip => chip.kind === 'approval')
+          .map(chip => chip.sessionId)
+      )
+    ]
+
+    if (!gateway || sessions.length === 0) {
+      return
+    }
+
+    busy = true
+
+    try {
+      await Promise.all(sessions.map(id => replayPendingApproval(gateway, id).catch(() => undefined)))
+    } finally {
+      busy = false
+    }
+  }
+
+  const timer = window.setInterval(() => void tick(), 500)
+
+  return () => {
+    stopped = true
+    window.clearInterval(timer)
+  }
+}
 
 // Re-reads the live queue: an overlay payload is never trusted for what is approved.
 export async function answerPetChip(sessionId: string, requestId: string, choice: string): Promise<boolean> {

@@ -8,12 +8,14 @@ import { PetHeartField } from '@/components/chat/vibe-hearts'
 import { PetChips } from '@/components/pet/pet-chips'
 import { persistString, storedString } from '@/lib/storage'
 import { $changeEventsAvailable, $petChange } from '@/store/live-sync'
+import { restoreLocalPet } from '@/store/local-pets'
 import {
   $petAtRest,
   $petInfo,
   $petRoam,
   $petRoamDir,
   clearPetUnread,
+  hasLocalPetInfo,
   hasPetSpriteForMeta,
   mergePetInfoMeta,
   type PetInfo,
@@ -103,6 +105,9 @@ function loadPosition(): Point {
  */
 export function FloatingPet() {
   const { requestGateway } = useGatewayRequest()
+  useEffect(() => {
+    void restoreLocalPet()
+  }, [])
   const { resolvedMode } = useTheme()
   const gatewayState = useStore($gatewayState)
   const info = useStore($petInfo)
@@ -159,6 +164,10 @@ export function FloatingPet() {
     }
 
     const pull = async () => {
+      if (hasLocalPetInfo()) {
+        return
+      }
+
       try {
         if (active) {
           try {
