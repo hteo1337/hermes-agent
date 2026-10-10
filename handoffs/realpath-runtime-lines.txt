@@ -1,0 +1,11 @@
+2026-10-10 05:19:13,744 INFO [20261010_051912_2c6217] agent.turn_context: conversation turn: session=20261010_051912_2c6217 model=mock-model provider=custom platform=desktop history=0 msg='E2E_APPROVAL_COMMAND_TRIGGER first deny'
+2026-10-10 05:19:31,160 WARNING [20261010_051912_2c6217] agent.tool_executor: Tool terminal returned error (16.59s): {"output": "", "exit_code": -1, "error": "BLOCKED: Command denied by user. [rest omitted]
+2026-10-10 05:19:31,457 INFO [20261010_051912_2c6217] agent.conversation_loop: Turn ended: reason=text_response(finish_reason=stop) model=mock-model api_calls=2/500 budget=2/500 tool_turns=1 last_msg_role=assistant response_len=69 session=20261010_051912_2c6217
+2026-10-10 05:20:20,477 INFO [20261010_052020_99348b] agent.turn_context: conversation turn: session=20261010_052020_99348b model=mock-model provider=custom platform=desktop history=0 msg='E2E_APPROVAL_COMMAND_TRIGGER second allow'
+2026-10-10 05:20:31,207 INFO [20261010_052020_99348b] agent.tool_executor: tool terminal completed (10.70s, 138 chars)
+2026-10-10 05:20:31,482 INFO [20261010_052020_99348b] agent.conversation_loop: Turn ended: reason=text_response(finish_reason=stop) model=mock-model api_calls=2/500 budget=2/500 tool_turns=1 last_msg_role=assistant response_len=69 session=20261010_052020_99348b
+2026-10-10 05:24:03,171 [hermes] [renderer:overlay] render-process-gone reason=crashed exitCode=5
+2026-10-10 05:24:29,556 [hermes] [renderer:overlay] render-process-gone reason=crashed exitCode=5
+2026-10-10 05:24:30,762 [hermes] [renderer:overlay] render-process-gone reason=crashed exitCode=5
+2026-10-10 05:24:31,978 [hermes] [renderer:overlay] render-process-gone reason=crashed exitCode=5
+2026-10-10 05:24:31,978 [hermes] [renderer:overlay] suppressing reload: 3 crashes within 60000ms (likely a crash loop)

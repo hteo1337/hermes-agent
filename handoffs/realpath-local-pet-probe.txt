@@ -1,0 +1,21 @@
+{
+  valid: {
+    columns: 1,
+    displayName: 'Probe Pet',
+    frameH: 16,
+    frameW: 16,
+    id: 'probe_pet',
+    stateRows: {
+      idle: 0,
+      wave: 1,
+      run: 2,
+      failed: 3,
+      review: 4,
+      jump: 5,
+      waiting: 6,
+      sleeping: 7
+    }
+  },
+  atlasBytes: 440,
+  invalid: null
+}

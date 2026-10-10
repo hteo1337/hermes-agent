@@ -1,0 +1,11 @@
+baseline {"height":1100,"width":1760,"x":720,"y":286}
+trip 1 pet {"overlay":true,"bounds":{"height":300,"width":240,"x":656,"y":1051}}
+trip 1 chat {"bounds":{"height":1100,"width":1760,"x":720,"y":286},"identical":true}
+trip 2 pet {"overlay":true,"bounds":{"height":300,"width":240,"x":656,"y":1051}}
+trip 2 chat {"bounds":{"height":1100,"width":1760,"x":720,"y":286},"identical":true}
+trip 3 pet {"overlay":true,"bounds":{"height":300,"width":240,"x":656,"y":1051}}
+trip 3 chat {"bounds":{"height":1100,"width":1760,"x":720,"y":286},"identical":true}
+trip 4 pet {"overlay":true,"bounds":{"height":300,"width":240,"x":656,"y":1051}}
+trip 4 chat {"bounds":{"height":1100,"width":1760,"x":720,"y":286},"identical":true}
+trip 5 pet {"overlay":true,"bounds":{"height":300,"width":240,"x":656,"y":1051}}
+trip 5 chat {"bounds":{"height":1100,"width":1760,"x":720,"y":286},"identical":true}

@@ -1,0 +1,7 @@
+crash 2 Error: cdpSession.send: Protocol error (Page.crash): Target crashed
+after crash 2 [ 'overlay', 'chat' ]
+crash 3 Error: cdpSession.send: Protocol error (Page.crash): Target crashed
+after crash 3 [ 'overlay', 'chat' ]
+crash 4 Error: cdpSession.send: Target page, context or browser has been closed
+after crash 4 [ 'chat' ]
+main pet count 0
