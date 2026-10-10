@@ -1,0 +1,22 @@
+# Rebuilt Envoy pet realpath checks — 2026-10-10
+
+**Result: Check 3 PASS; Check 5 PASS.** Tested the new `apps/desktop/release/mac-arm64/Envoy Agent.app` built from source commit `2fdeac4516` on `envoy/realpath-fixes`. Its launch stamp was `2fdeac4516f7 (envoy/realpath-fixes) [DIRTY] from local`; the dirty suffix came from handoff evidence written during packaging. The desktop log recorded the bundled payload and `HERMES_BACKEND_READY port=58596`. The app used a fresh temporary `HERMES_HOME`, `HERMES_RUNTIME_DIR`, and `HERMES_DESKTOP_USER_DATA_DIR` (path in `realpath2-root.path`), `HERMES_DESKTOP_IGNORE_EXISTING=1`, a loopback custom mock, and `approvals.mode: manual`.
+
+## Package and source gate
+
+`npm run dist:bundled` ran detached and exited **0** (`realpath2-dist.exit`, `realpath2-dist.log`). The inspected DMG was **1,803,231,839 bytes**, ZIP **1,835,029,009 bytes**, and embedded payload manifest **536 bytes**. macOS notarization was skipped because its options were explicitly false and Apple notary credentials were incomplete. An earlier build was stopped after the sprite sizing follow-up so it could not be mistaken for the final source. The next build hit a stale `.build-*` payload scratch link from that interruption and failed code signature verification; after removing that scratch, the final build completed. No generated source was hand-edited.
+
+The unchanged focused baseline passed **3 files/35 tests**. The two new regressions failed before the fix (**2 failing tests**) and passed after it. On final source, focused isolated Vitest passed **5 files/38 tests**, zero failed, with `--maxWorkers=2`. Typecheck passed all **4** TypeScript checks; touched-file ESLint passed with **0 errors/0 warnings**. Brand audit passed with **2,120 hits/710 files**; egress audit passed with **10 hits/5 files**. The focused run used fresh temporary values for all three Hermes state directories. Exit files and logs are under `handoffs/realpath2-*`.
+
+## Live checks
+
+The packaged Electron renderer was driven by Playwright over DevTools (`127.0.0.1:9225`); the second client used an authenticated loopback backend WebSocket RPC. `realpath2-launch.mjs`, `realpath2-checks.mjs`, `realpath2-rpc.mjs`, and `realpath2-late-check.mjs` are the probe scripts; the committed 16×128 RGBA fixture is in `fixtures/probe_pet/`. `realpath2-checks.exit` and `realpath2-late.exit` are both **0**, with measured values in `realpath2-live.json` and `realpath2-late.json`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| **5. Valid local pet in Settings and renderer** | **PASS** | IPC `localPets.list()` returned `probe_pet`; `localPets.atlas('probe_pet')` returned **440 base64 characters**; traversal `../etc` returned `null`. Settings → Appearance → Pet search for “Probe Pet” showed the **Probe Pet** row and **1 pet** (`realpath2-local-pet-picker.png`). Selecting it showed a rendered gradient sprite at least **45 px** wide/high (`realpath2-local-pet-render.png`); it remained selected while the backend pet poll ran. |
+| **3. External approval resolution while pet chip is shown** | **PASS** | The earlier main-window Deny step was ill-posed because pet mode hides main chat. A real queued approval and its Deny/Allow chip were visible in pet mode (`realpath2-approval-pending.png`). A separate backend client confirmed **1** pending approval, sent `approval.respond` with `deny` for the same session/request, and got `resolved: 1`. The chip cleared in **3 ms**, within the **2,000 ms** limit (`realpath2-approval-cleared.png`). Backend pending count became **0**. The app renderer sent **0** additional `approval.respond` frames after resolution and still had **0** chips/answers after another **2,500 ms** (`realpath2-approval-still-cleared.png`). The backend agent log recorded the denied command. |
+
+The positive queue control (pending **1** before external resolution) and negative control (pending **0** after) differed as intended. “No second answer” is the measured renderer/WebSocket observation through the extra 2.5 second wait, not an unbounded lifetime claim. The source regressions separately cover the local gallery integration and stale-chip reconciliation.
+
+The launched app PID **42666** and launcher/mock PID **42565** were terminated. A final process lookup for those PIDs, the isolated root/app command line, and listeners on DevTools **9225**, backend **58596**, and mock **58457** found none. No Astra review, push, or merge was performed. CI, full repository suite, DMG installation, and other host platforms were not run.

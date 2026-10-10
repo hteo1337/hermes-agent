@@ -1,0 +1,8 @@
+
+ RUN  v4.1.10 /Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop
+
+
+ Test Files  5 passed (5)
+      Tests  38 passed (38)
+   Start at  05:36:08
+   Duration  7.83s (transform 10.54s, setup 530ms, import 12.13s, tests 26ms, environment 1.90s)

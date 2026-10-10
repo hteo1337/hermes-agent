@@ -1,0 +1,211 @@
+
+> hermes@0.0.0 dist:bundled
+> npm run payload && cross-env HERMES_DESKTOP_VARIANT=bundled npm run dist
+
+
+> hermes@0.0.0 payload
+> node ../../scripts/build/python.mjs ../../scripts/bundles/stage.py --out build/agent-payload
+
+Preparing the isolated Hermes runtime…
+  → Installing Python dependencies…
+  ✓ Installing Python dependencies
+  → Installing Python dependencies…
+  ✓ Installing Python dependencies
+node-deps: installing workspace dependencies with npm ci (ui-tui, web)...
+
+> hermes-agent@1.0.0 postinstall
+> echo '✅ Node dependencies installed. Run: python run_agent.py --help'
+
+✅ Node dependencies installed. Run: python run_agent.py --help
+
+> hermes-agent@1.0.0 prepare
+> node -e "const {existsSync}=require('fs');const {spawnSync}=require('child_process');if(existsSync('.git'))process.exit(spawnSync('lefthook',['install'],{stdio:'inherit',shell:true}).status??1)"
+
+
+added 555 packages in 4s
+[write] wrote 99/99 files
+
+[verify]
+  assets/icon-master.svg: 116350 bytes SVG
+  assets/icon-master-dark.svg: 137768 bytes SVG
+  apps/desktop/assets/icon.png: PNG (1024, 1024)
+  apps/desktop/assets/icon.ico: ICO [(256, 256)]
+  apps/desktop/assets/icon.icns: ICNS (1024, 1024) (container)
+  apps/desktop/assets/icon-dark.png: PNG (1024, 1024)
+  apps/desktop/assets/icon-dark.ico: ICO [(256, 256)]
+  apps/desktop/assets/icon-dark.icns: ICNS (1024, 1024) (container)
+  apps/desktop/packaging/dmg-volume.icns: ICNS (1024, 1024) (container)
+  apps/desktop/assets/icon.icon/icon.json: 1408 bytes JSON
+  apps/desktop/assets/icon.icon/Assets/art-light.png: PNG (1024, 1024)
+  apps/desktop/assets/icon.icon/Assets/art-dark.png: PNG (1024, 1024)
+  apps/desktop/assets/icon.icon/Assets/mono.png: PNG (1024, 1024)
+  apps/desktop/assets/appx/Square44x44Logo.png: PNG (44, 44)
+  apps/desktop/assets/appx/Square44x44Logo.scale-125.png: PNG (55, 55)
+  apps/desktop/assets/appx/Square44x44Logo.scale-150.png: PNG (66, 66)
+  apps/desktop/assets/appx/Square44x44Logo.scale-200.png: PNG (88, 88)
+  apps/desktop/assets/appx/Square44x44Logo.scale-400.png: PNG (176, 176)
+  apps/desktop/assets/appx/Square150x150Logo.png: PNG (150, 150)
+  apps/desktop/assets/appx/Square150x150Logo.scale-125.png: PNG (188, 188)
+  apps/desktop/assets/appx/Square150x150Logo.scale-150.png: PNG (225, 225)
+  apps/desktop/assets/appx/Square150x150Logo.scale-200.png: PNG (300, 300)
+  apps/desktop/assets/appx/Square150x150Logo.scale-400.png: PNG (600, 600)
+  apps/desktop/assets/appx/StoreLogo.png: PNG (50, 50)
+  apps/desktop/assets/appx/StoreLogo.scale-125.png: PNG (63, 63)
+  apps/desktop/assets/appx/StoreLogo.scale-150.png: PNG (75, 75)
+  apps/desktop/assets/appx/StoreLogo.scale-200.png: PNG (100, 100)
+  apps/desktop/assets/appx/StoreLogo.scale-400.png: PNG (200, 200)
+  apps/desktop/assets/appx/Wide310x150Logo.png: PNG (310, 150)
+  apps/desktop/assets/appx/Wide310x150Logo.scale-125.png: PNG (388, 188)
+  apps/desktop/assets/appx/Wide310x150Logo.scale-150.png: PNG (465, 225)
+  apps/desktop/assets/appx/Wide310x150Logo.scale-200.png: PNG (620, 300)
+  apps/desktop/assets/appx/Wide310x150Logo.scale-400.png: PNG (1240, 600)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-16.png: PNG (16, 16)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-16_altform-unplated.png: PNG (16, 16)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-16_altform-lightunplated.png: PNG (16, 16)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-20.png: PNG (20, 20)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-20_altform-unplated.png: PNG (20, 20)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-20_altform-lightunplated.png: PNG (20, 20)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-24.png: PNG (24, 24)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-24_altform-unplated.png: PNG (24, 24)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-24_altform-lightunplated.png: PNG (24, 24)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-30.png: PNG (30, 30)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-30_altform-unplated.png: PNG (30, 30)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-30_altform-lightunplated.png: PNG (30, 30)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-32.png: PNG (32, 32)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-32_altform-unplated.png: PNG (32, 32)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-32_altform-lightunplated.png: PNG (32, 32)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-36.png: PNG (36, 36)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-36_altform-unplated.png: PNG (36, 36)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-36_altform-lightunplated.png: PNG (36, 36)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-40.png: PNG (40, 40)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-40_altform-unplated.png: PNG (40, 40)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-40_altform-lightunplated.png: PNG (40, 40)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-48.png: PNG (48, 48)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-48_altform-unplated.png: PNG (48, 48)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-48_altform-lightunplated.png: PNG (48, 48)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-60.png: PNG (60, 60)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-60_altform-unplated.png: PNG (60, 60)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-60_altform-lightunplated.png: PNG (60, 60)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-64.png: PNG (64, 64)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-64_altform-unplated.png: PNG (64, 64)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-64_altform-lightunplated.png: PNG (64, 64)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-72.png: PNG (72, 72)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-72_altform-unplated.png: PNG (72, 72)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-72_altform-lightunplated.png: PNG (72, 72)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-80.png: PNG (80, 80)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-80_altform-unplated.png: PNG (80, 80)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-80_altform-lightunplated.png: PNG (80, 80)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-96.png: PNG (96, 96)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-96_altform-unplated.png: PNG (96, 96)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-96_altform-lightunplated.png: PNG (96, 96)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-256.png: PNG (256, 256)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-256_altform-unplated.png: PNG (256, 256)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-256_altform-lightunplated.png: PNG (256, 256)
+  apps/desktop/public/apple-touch-icon.png: PNG (1024, 1024)
+  apps/desktop/assets/icon-mac.png: PNG (1024, 1024)
+  apps/desktop/public/nous-girl.png: PNG (256, 256)
+  apps/desktop/public/nous-girl-dark.png: PNG (256, 256)
+  apps/bootstrap-installer/src-tauri/icons/32x32.png: PNG (32, 32)
+  apps/bootstrap-installer/src-tauri/icons/128x128.png: PNG (128, 128)
+  apps/bootstrap-installer/src-tauri/icons/128x128@2x.png: PNG (256, 256)
+  apps/bootstrap-installer/src-tauri/icons/icon.ico: ICO [(256, 256)]
+  apps/bootstrap-installer/src-tauri/icons/icon.icns: ICNS (1024, 1024) (container)
+  apps/bootstrap-installer/src-tauri/icons/icon.icon/icon.json: 1408 bytes JSON
+  apps/bootstrap-installer/src-tauri/icons/icon.icon/Assets/art-light.png: PNG (1024, 1024)
+  apps/bootstrap-installer/src-tauri/icons/icon.icon/Assets/art-dark.png: PNG (1024, 1024)
+  apps/bootstrap-installer/src-tauri/icons/icon.icon/Assets/mono.png: PNG (1024, 1024)
+  apps/bootstrap-installer/public/nous-girl.png: PNG (256, 256)
+  website/static/img/logo.png: PNG (1772, 1799)
+  website/static/img/logo-dark.png: PNG (1772, 1799)
+  website/static/img/nous-logo.png: PNG (150, 150)
+  website/static/img/nous-logo-dark.png: PNG (150, 150)
+  website/static/img/favicon-16x16.png: PNG (16, 16)
+  website/static/img/favicon-32x32.png: PNG (32, 32)
+  website/static/img/apple-touch-icon.png: PNG (180, 180)
+  website/static/img/favicon.ico: ICO [(48, 48)]
+  website/static/img/favicon.svg: 116350 bytes SVG
+  web/public/favicon.ico: ICO [(48, 48)]
+
+  ...hermes-products-omhusyy4/.tui-build-9BCk5K/product/dist/entry.js  3.7mb ⚠️
+
+⚡ Done in 101ms
+built /private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/tui/dist/entry.js
+vite v8.2.0 building client environment for production...
+[2Ktransforming...✓ 2268 modules transformed.
+rendering chunks...
+computing gzip size...
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/index.html                                       1.67 kB │ gzip:   0.58 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/Mondwest-Regular-CWscgue7.woff2          23.82 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/RulesExpanded-Regular-l8uVympt.woff2     33.82 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/RulesExpanded-Bold-DZA7s8Pa.woff2        35.01 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/RulesCompressed-Regular-BSXFyF4x.woff2   37.76 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/RulesCompressed-Medium-CA76_CrB.woff2    38.84 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/Collapse-Bold-mgICk9-_.woff2             59.14 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/Collapse-Regular-DysayoTY.woff2          62.81 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/xterm-BrP-ENHg.css                        3.93 kB │ gzip:   1.01 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/index-fzVtpbkg.css                      113.14 kB │ gzip:  17.65 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/chat-activation-BiaqYo9D.js               0.04 kB │ gzip:   0.06 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/page-header-context-Cv8A-rTa.js           0.15 kB │ gzip:   0.14 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/useProfileScope-CZ2qacRL.js               0.26 kB │ gzip:   0.21 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/usePageHeader-BtGwRGnc.js                 0.30 kB │ gzip:   0.23 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/dashboard-flags-D88n-iH1.js               0.31 kB │ gzip:   0.23 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/utils-DYyongUp.js                         0.53 kB │ gzip:   0.29 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/rolldown-runtime-CbXtAM7H.js              0.58 kB │ gzip:   0.36 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/DeleteConfirmDialog-Cku1vQS_.js           0.61 kB │ gzip:   0.37 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/useModalBehavior-oWox1GPh.js              0.62 kB │ gzip:   0.39 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/clipboard-owkvc3zk.js                     0.73 kB │ gzip:   0.44 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/terminal-font-refit-Dmois6_8.js           0.83 kB │ gzip:   0.44 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/mcp-server-create-B0VgoYzF.js             0.92 kB │ gzip:   0.46 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/shared-gateway-B4l1MvfE.js                1.43 kB │ gzip:   0.77 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/LoadErrorNotice-_Y5RbkGC.js               1.74 kB │ gzip:   0.90 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/DocsPage-zKCrhrVO.js                      1.96 kB │ gzip:   1.09 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/PairingPage-DgWGuU3n.js                   4.88 kB │ gzip:   1.67 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/plugins-BQBRq9P_.js                       5.55 kB │ gzip:   2.61 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/LogsPage-BSQKg7ys.js                      7.50 kB │ gzip:   3.29 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/FilesPage-ClXshskj.js                    10.18 kB │ gzip:   3.35 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/WebhooksPage-BjNthxPz.js                 12.59 kB │ gzip:   3.85 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/themes-CYgQ-J6v.js                       12.99 kB │ gzip:   4.39 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/ModelReloadConfirm-DpXnlDat.js           14.73 kB │ gzip:   5.36 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/ProfileBuilderPage-BB-XpqGV.js           14.87 kB │ gzip:   4.50 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/McpPage-BAPCvR_q.js                      17.82 kB │ gzip:   5.22 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/ConfigPage--wS2qpeU.js                   18.01 kB │ gzip:   6.03 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/AnalyticsPage-DiPIfVy_.js                20.17 kB │ gzip:   6.01 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/ProfilesPage-CRz28ebW.js                 25.27 kB │ gzip:   7.10 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/EnvPage-afv_JHaf.js                      29.76 kB │ gzip:   7.95 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/ChannelsPage-CL06AtE8.js                 31.07 kB │ gzip:   8.71 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/PluginsPage-BKqoU8qC.js                  34.08 kB │ gzip:   9.90 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/ModelsPage-DuAsbzIT.js                   35.03 kB │ gzip:  10.87 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/SystemPage-DFoUIhD5.js                   43.12 kB │ gzip:  11.63 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/SkillsPage-fvOV_PE6.js                   44.70 kB │ gzip:  12.69 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/CronPage-9uptyDhd.js                     45.51 kB │ gzip:  14.70 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/api-7Rat1mLA.js                          48.72 kB │ gzip:  12.54 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/SessionsPage-Dp4jBTPn.js                 49.68 kB │ gzip:  15.11 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/vendor-DSXqp7Ow.js                       50.84 kB │ gzip:  18.06 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/ChatPage-RJV46vkP.js                     54.46 kB │ gzip:  19.04 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/index-C52QF1sv.js                        70.72 kB │ gzip:  24.19 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/react-vendor-BoVnYuL4.js                226.99 kB │ gzip:  72.78 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/ui-bBVPPEcD.js                          290.19 kB │ gzip:  94.89 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/xterm-CXxU4Y2B.js                       474.38 kB │ gzip: 122.64 kB
+../../../../../../private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/.web-build-vLgeGt/product/assets/i18n-D0IlJQ_7.js                        493.01 kB │ gzip: 146.31 kB
+
+✓ built in 3.00s
+built /private/var/folders/9z/jtl3ybm970jbvhs_tkn0f1_w0000gn/T/hermes-products-omhusyy4/web/index.html
+staging repo snapshot (HEAD)…
+Preparing the isolated Hermes runtime…
+  → Installing Python dependencies…
+  ✓ Installing Python dependencies
+Failed to load bundled provider plugin solstice: No module named 'httpx'
+  → Installing Python dependencies…
+  ✓ Installing Python dependencies
+✓ pm-runtime (independent locked dependencies)
+  → Installing Python dependencies…
+  ✓ Installing Python dependencies
+✓ venv (all extras, on the staged interpreter)
+✓ enabled-features.json (48 extras recorded)
+  uv-cache: copying /Users/hteo/.hermes/cache/uv → payload...
+✓ uv-cache (lock-scoped: pruned 39 stale entries; offline rebuilds resolve from shipped wheels)
+✓ baked bytecode (26376 modules, unchecked-hash, read-only caches)
+payload verification [1/7]: hermes-agent — checking paths and links
+payload verification [1/7]: hermes-agent — hashing files
+payload verification [2/7]: tools — checking paths and links
+payload verification [2/7]: tools — hashing files

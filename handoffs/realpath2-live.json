@@ -1,0 +1,25 @@
+{
+  "sourceCommit": "2fdeac4516",
+  "check3": "PASS",
+  "check5": "PASS",
+  "localIpc": {
+    "ids": [
+      "probe_pet"
+    ],
+    "atlasLength": 440,
+    "traversalRejected": true
+  },
+  "localRender": {
+    "selected": "probe_pet",
+    "visibleSpriteMinPx": 45
+  },
+  "approval": {
+    "requestId": "b588cfd3ec7b4b30875fafba8aec1e36",
+    "sessionId": "ed4f2779",
+    "resolved": 1,
+    "clearedMs": 3,
+    "appAnswers": 0,
+    "pendingBefore": 1,
+    "pendingAfter": 0
+  }
+}

@@ -1,0 +1,1 @@
+{"id": "probe_pet", "displayName": "Probe Pet", "frameW": 16, "frameH": 16, "columns": 1, "stateRows": {"idle": 0, "wave": 1, "run": 2, "failed": 3, "review": 4, "jump": 5, "waiting": 6, "sleeping": 7}}

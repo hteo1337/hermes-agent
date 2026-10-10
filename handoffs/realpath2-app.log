@@ -1,0 +1,42 @@
+[hermes] install stamp: 2fdeac4516f7 (envoy/realpath-fixes) [DIRTY] from local
+
+DevTools listening on ws://127.0.0.1:9225/devtools/browser/0365ff58-b404-470a-8f14-3dcdb8834552
+Error occurred in handler for 'hermes:api': Error: Envoy is quitting.
+    at file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:20967:45
+    at Object.run [as shutdown] (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:2486:40)
+    at file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:81304:51
+    at Object.run (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:2486:40)
+    at Object.run (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:82934:38)
+    at runTask (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:49941:33)
+    at file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:49958:58
+    at Array.map (<anonymous>)
+    at Object.begin (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:49958:32)
+    at EventEmitter.<anonymous> (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:82939:24) {
+  __hermesExpectedTransition: true
+}
+Error occurred in handler for 'hermes:api': Error: Envoy is quitting.
+    at file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:20967:45
+    at Object.run [as shutdown] (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:2486:40)
+    at file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:81304:51
+    at Object.run (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:2486:40)
+    at Object.run (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:82934:38)
+    at runTask (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:49941:33)
+    at file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:49958:58
+    at Array.map (<anonymous>)
+    at Object.begin (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:49958:32)
+    at EventEmitter.<anonymous> (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:82939:24) {
+  __hermesExpectedTransition: true
+}
+Error occurred in handler for 'hermes:connection': Error: Envoy is quitting.
+    at file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:20967:45
+    at Object.run [as shutdown] (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:2486:40)
+    at file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:81304:51
+    at Object.run (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:2486:40)
+    at Object.run (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:82934:38)
+    at runTask (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:49941:33)
+    at file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:49958:58
+    at Array.map (<anonymous>)
+    at Object.begin (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:49958:32)
+    at EventEmitter.<anonymous> (file:///Users/hteo/.paseo/worktrees/1so5obpm/envoy-realpath-fixes/apps/desktop/release/mac-arm64/Envoy%20Agent.app/Contents/Resources/app.asar/dist/electron-main.mjs:82939:24) {
+  __hermesExpectedTransition: true
+}
