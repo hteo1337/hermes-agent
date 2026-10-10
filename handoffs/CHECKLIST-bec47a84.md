@@ -7,4 +7,4 @@
 - [x] Maximized chat bounds survive pet mode, quit, and relaunch.
 - [x] Valid local skin, Settings render, and traversal checks attempted and PASS/FAIL recorded.
 - [x] Overlay renderer failure behavior and recovery measured.
-- [ ] All launched processes stopped; evidence report and screenshots committed.
+- [x] All launched processes stopped; evidence report and screenshots committed.
