@@ -95,7 +95,8 @@ export async function selectLocalPet(id: string): Promise<boolean> {
     frameH: pet.frameH,
     framesPerState: pet.columns,
     stateRows: rows,
-    scale: 0.33
+    // Tiny hand-drawn atlases stay large enough to see and click at launch.
+    scale: Math.min(3, Math.max(0.33, 48 / Math.min(pet.frameW, pet.frameH)))
   })
   $localPetId.set(id)
   persistString(LOCAL_PET_KEY, id)

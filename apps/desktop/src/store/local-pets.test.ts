@@ -28,7 +28,7 @@ describe('local pet picker', () => {
     expect(rankedGalleryPets(gallery, 'Probe Pet').map(pet => pet.slug)).toEqual(['probe_pet'])
     expect(await selectLocalPet('probe_pet')).toBe(true)
     expect(atlas).toHaveBeenCalledWith('probe_pet')
-    expect($petInfo.get()).toMatchObject({ enabled: true, mime: 'image/png', frameW: 16, frameH: 16 })
+    expect($petInfo.get()).toMatchObject({ enabled: true, mime: 'image/png', frameW: 16, frameH: 16, scale: 3 })
     expect($petInfo.get().spritesheetBase64).toBe('cG5n')
 
     setPetInfo({ enabled: false })
