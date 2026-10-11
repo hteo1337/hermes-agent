@@ -6,6 +6,7 @@ import { useOnProfileSwitch } from '@/app/hooks/use-on-profile-switch'
 import { useRouteOverlayActive } from '@/app/hooks/use-route-overlay-active'
 import { PetHeartField } from '@/components/chat/vibe-hearts'
 import { PetBubble } from '@/components/pet/pet-bubble'
+import { PetCompanionPanel, PetWorkButton } from '@/components/pet/pet-companion-panel'
 import { persistString, storedString } from '@/lib/storage'
 import { $changeEventsAvailable, $petChange } from '@/store/live-sync'
 import {
@@ -21,8 +22,11 @@ import {
   petProfile,
   setPetInfo
 } from '@/store/pet'
+import { $petCompanion, requestPetReview } from '@/store/pet-companion'
+import { setPetShowNames, setPetWatching } from '@/store/pet-companion-prefs'
 import { resetPetGallery, setPetScale } from '@/store/pet-gallery'
 import { $petOverlayActive, initPetOverlayBridge, popOutPet, restorePetOverlay } from '@/store/pet-overlay'
+import { openPetStatusSession } from '@/store/pet-status'
 import { $gatewayState } from '@/store/session'
 import { isSecondaryWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
@@ -38,6 +42,10 @@ const POSITION_KEY = 'hermes.desktop.pet-position.v2'
 
 // Stand-in pet size for the pre-load clamp (real size flows in with `info`).
 const NOMINAL_PET_PX = 96
+
+const PANEL_W = 304
+const PANEL_H = 380
+const PANEL_EDGE = 8
 
 interface Point {
   x: number
@@ -97,8 +105,8 @@ function loadPosition(): Point {
  * connect pull can race a still-warming `pet.info` (fail-open enabled:false).
  * Without the backstop the mascot stays hidden until Settings re-seeds it.
  *
- * Promotion to a separate frameless OS-level window is a follow-up — the
- * sprite + state logic here is reused as-is, only the host changes.
+ * Drop beyond a window edge (or Shift-click) to move the pet into its native
+ * desktop overlay. Browsers and secondary windows keep the in-window pet.
  */
 export function FloatingPet() {
   const { requestGateway } = useGatewayRequest()
@@ -112,6 +120,9 @@ export function FloatingPet() {
   const atRest = useStore($petAtRest)
   const roamDir = useStore($petRoamDir)
   const routeOverlayOpen = useRouteOverlayActive()
+  const companion = useStore($petCompanion)
+  const [panelOpen, setPanelOpen] = useState(false)
+  const panelRef = useRef<HTMLDivElement | null>(null)
 
   const [position, setPosition] = useState<Point>(loadPosition)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -314,6 +325,25 @@ export function FloatingPet() {
     restorePetOverlay()
   }, [active])
 
+  // A popped-out pet is shown by the native overlay, which owns its own panel.
+  useEffect(() => {
+    if (overlayActive) {
+      setPanelOpen(false)
+    }
+  }, [overlayActive])
+
+  // Opened by an explicit click, so moving focus into the panel is the user's own action.
+  useEffect(() => {
+    if (panelOpen) {
+      panelRef.current?.focus()
+    }
+  }, [panelOpen])
+
+  const closePanel = useCallback(() => {
+    setPanelOpen(false)
+    containerRef.current?.querySelector<HTMLElement>('[data-slot="pet-work-button"]')?.focus()
+  }, [])
+
   // Never strand or crop the pet: re-clamp (and persist) whenever the viewport
   // shrinks or the pet's own size changes (wheel/slider). `clamp` carries the
   // current size, so depending on it covers both triggers.
@@ -340,7 +370,7 @@ export function FloatingPet() {
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     const el = containerRef.current
 
-    if (!el) {
+    if (!el || e.button !== 0) {
       return
     }
 
@@ -401,6 +431,20 @@ export function FloatingPet() {
     if (el) {
       el.style.cursor = 'grab'
       el.releasePointerCapture?.(e.pointerId)
+    }
+
+    // Pointer capture keeps delivering the release outside our viewport. The
+    // in-window preview stays clamped, but an intentional desktop drop uses
+    // the real screen coordinates, not that preview or a previously saved spot.
+    const outside = e.clientX < 0 || e.clientY < 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight
+
+    if (drag && e.type === 'pointerup' && outside && window.hermesDesktop?.petOverlay && !isSecondaryWindow() && el) {
+      const rect = el.getBoundingClientRect()
+
+      popOutPet(
+        { height: rect.height, width: rect.width, x: e.screenX - drag.dx, y: e.screenY - drag.dy },
+        { screen: true, useSavedBounds: false }
+      )
     }
   }, [])
 
@@ -464,8 +508,20 @@ export function FloatingPet() {
     return null
   }
 
+  // The panel sits on whichever side of the pet has more room and is clamped inside the viewport.
+  const viewW = window.innerWidth || 800
+  const viewH = window.innerHeight || 600
+  const panelW = Math.min(PANEL_W, viewW - 2 * PANEL_EDGE)
+  const roomAbove = position.y - PANEL_EDGE
+  const roomBelow = viewH - (position.y + petH) - PANEL_EDGE
+  const panelAbove = roomAbove >= Math.min(PANEL_H, roomBelow)
+  const panelLeft = Math.min(Math.max(position.x + petW / 2 - panelW / 2, PANEL_EDGE), viewW - panelW - PANEL_EDGE)
+  const inwardRight = position.x + petW / 2 < viewW / 2
+
   return (
     <div
+      onLostPointerCapture={onPointerUp}
+      onPointerCancel={onPointerUp}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -509,22 +565,53 @@ export function FloatingPet() {
       {/* Hearts puff off the pet; its celebrate ("yay"/jump) pose is driven by
           burstVibeHearts's router. */}
       <PetHeartField petH={petH} petW={petW} />
-      {/* Plugin lines (ctx.pet.say) float above the pet, upright (outside the
-          mirrored sprite wrapper) and grown toward the window's middle so a pet
-          parked at an edge never pushes its bubble off-screen. Core status
-          lines stay in the pop-out overlay; in-window the app is the surface. */}
-      <div
-        style={{
-          bottom: '100%',
-          marginBottom: 4,
-          pointerEvents: 'none',
-          position: 'absolute',
-          zIndex: 2,
-          ...(position.x + petW / 2 < (window.innerWidth || 800) / 2 ? { left: 0 } : { right: 0 })
-        }}
-      >
-        <PetBubble showStatus={false} />
-      </div>
+      {/* Status and SDK lines stay upright and grow toward the window's middle.
+          Near the top edge, place the bubble below the sprite. */}
+      {!panelOpen && (
+        <div
+          style={{
+            ...(position.y < 140 ? { top: '100%', marginTop: 4 } : { bottom: '100%', marginBottom: 4 }),
+            pointerEvents: 'none',
+            position: 'absolute',
+            zIndex: 2,
+            ...(position.x + petW / 2 < (window.innerWidth || 800) / 2 ? { left: 0 } : { right: 0 })
+          }}
+        >
+          <PetBubble />
+        </div>
+      )}
+      {/* Explicit Work/Tasks control: its own gesture, separate from drag, shift-click pop-out and drops. */}
+      {companion && (
+        <PetWorkButton
+          companion={companion}
+          onToggle={() => (panelOpen ? closePanel() : setPanelOpen(true))}
+          open={panelOpen}
+          style={{ bottom: 0, ...(inwardRight ? { left: '100%', marginLeft: 4 } : { right: '100%', marginRight: 4 }) }}
+        />
+      )}
+      {panelOpen && companion && (
+        <div
+          style={{
+            ...(panelAbove ? { bottom: '100%', marginBottom: 4 } : { top: '100%', marginTop: 4 }),
+            left: panelLeft - position.x,
+            position: 'absolute',
+            zIndex: 3
+          }}
+        >
+          <PetCompanionPanel
+            companion={companion}
+            maxHeight={Math.max(120, Math.min(PANEL_H, panelAbove ? roomAbove : roomBelow))}
+            onClose={closePanel}
+            onNames={setPetShowNames}
+            onOpen={openPetStatusSession}
+            onReview={(target, scope, revision) => void requestPetReview({ revision, scope, target })}
+            onWatch={setPetWatching}
+            panelRef={panelRef}
+            redact={false}
+            stale={false}
+          />
+        </div>
+      )}
     </div>
   )
 }

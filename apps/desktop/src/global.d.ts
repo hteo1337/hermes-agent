@@ -14,12 +14,7 @@ import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { WindowSizeMode } from '../electron/window-size-types'
 
 import type { WakeIndicatorState } from './lib/wake-indicator'
-import type {
-  PetOverlayBounds,
-  PetOverlayControl,
-  PetOverlayOpenRequest,
-  PetOverlayStatePayload
-} from './store/pet-overlay'
+import type { PetOverlayBounds, PetOverlayControl, PetOverlayOpenRequest, PetOverlayPacket } from './store/pet-overlay'
 import type {
   QuickEntryStatePush,
   QuickEntryStatus,
@@ -143,9 +138,9 @@ declare global {
         setBounds: (bounds: PetOverlayBounds) => void
         setIgnoreMouse: (ignore: boolean) => void
         setFocusable: (focusable: boolean) => void
-        pushState: (payload: PetOverlayStatePayload) => void
+        pushState: (payload: PetOverlayPacket) => void
         control: (payload: PetOverlayControl) => void
-        onState: (callback: (payload: PetOverlayStatePayload) => void) => () => void
+        onState: (callback: (payload: PetOverlayPacket) => void) => () => void
         onControl: (callback: (payload: PetOverlayControl) => void) => () => void
       }
       // HUD mode: the chrome-free floating chat. A FULL app renderer with its
