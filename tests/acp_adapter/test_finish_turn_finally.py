@@ -141,10 +141,11 @@ def test_transformed_stream_replay_obeys_append_semantics_and_retains_content():
 
         conn = Conn()
         cbs = server._wire_turn_callbacks(state, "s1", conn, asyncio.get_running_loop())
-        for delta in ("Earlier message", None, "PASEO_", "LOCAL_PROOF_OK", None):
-            cbs.stream_delta_cb(delta)
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        def stream():
+            for delta in ("Earlier message", None, "PASEO_", "LOCAL_PROOF_OK", None):
+                cbs.stream_delta_cb(delta)
+
+        await asyncio.to_thread(stream)
         observed = cbs.current_streamed_text or cbs.last_streamed_text
         assert observed == original
         final_id = state.message_ids.last()
