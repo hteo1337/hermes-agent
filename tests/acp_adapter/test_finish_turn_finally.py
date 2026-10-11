@@ -77,3 +77,82 @@ def test_finish_turn_mid_tail_failure_releases_and_drains():
     assert state.current_prompt_text == ""
     assert state.queued_prompts == []
     assert drained == [(["queued-one"], "s1")]
+
+
+def test_transformed_stream_replay_obeys_append_semantics_and_retains_content():
+    """Replay the recorded proof shape; ACP chunks are never whole-message upserts."""
+    import acp
+    from acp_adapter.events import AssistantMessageIdAllocator
+
+    original = "PASEO_LOCAL_PROOF_OK"
+    receipt = "\n\nswitchyard: effort medium (kept: consequential) · Jev 302 ms"
+    for transformed, observed, append in [
+        (original + receipt, original, True),
+        (original, original, True),
+        ("Meaningful plugin rewrite", original, False),
+        (original + receipt, "different observed content", False),
+    ]:
+        server, drained = _make_server()
+        state = _running_state()
+        state.queued_prompts = []
+        state.message_ids = AssistantMessageIdAllocator()
+        old_id = state.message_ids.current()
+        state.message_ids.close()
+        updates = []
+
+        class Conn:
+            async def session_update(self, session_id, update):
+                updates.append(update)
+
+        conn = Conn()
+        first = acp.update_agent_message_text(original)
+        first.message_id = old_id
+        updates.append(first)
+        result = {
+            "final_response": transformed, "pre_transform_response": original,
+            "response_transformed": True, "messages": [],
+        }
+        asyncio.run(server._finish_turn(state, "s1", conn, result, "h1", True, observed))
+        messages = {}
+        for update in updates:
+            messages[update.message_id] = messages.get(update.message_id, "") + update.content.text
+        if append:
+            assert messages == {old_id: transformed}
+            assert len(updates) == (1 if transformed == original else 2)
+        else:
+            assert messages[old_id] == original
+            assert updates[-1].message_id != old_id
+            assert messages[updates[-1].message_id] == transformed
+            assert updates[-1].field_meta["hermes"]["outputTransform"]["previousMessageId"] == old_id
+        assert not state.is_running
+        assert drained == []
+
+    async def replay_callbacks():
+        server, _ = _make_server()
+        state = _running_state()
+        state.queued_prompts = []
+        updates = []
+
+        class Conn:
+            request_permission = _noop_coro
+
+            async def session_update(self, session_id, update):
+                updates.append(update)
+
+        conn = Conn()
+        cbs = server._wire_turn_callbacks(state, "s1", conn, asyncio.get_running_loop())
+        for delta in ("Earlier message", None, "PASEO_", "LOCAL_PROOF_OK", None):
+            cbs.stream_delta_cb(delta)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        observed = cbs.current_streamed_text or cbs.last_streamed_text
+        assert observed == original
+        final_id = state.message_ids.last()
+        await server._finish_turn(state, "s1", conn, {
+            "final_response": original + receipt, "pre_transform_response": original,
+            "response_transformed": True, "messages": [],
+        }, "h1", cbs.streamed, observed)
+        final_chunks = [u.content.text for u in updates if u.message_id == final_id]
+        assert "".join(final_chunks) == original + receipt
+
+    asyncio.run(replay_callbacks())

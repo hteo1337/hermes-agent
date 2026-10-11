@@ -226,6 +226,8 @@ class _TurnCallbacks:
     approval_cb: Any = None
     edit_approval_requester: Any = None
     streamed: bool = False
+    current_streamed_text: str = ""
+    last_streamed_text: str = ""
     tool_call_ids: Any = None
     tool_call_meta: Any = None
 
@@ -880,7 +882,10 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 state.current_prompt_text = ""
             return PromptResponse(stop_reason="end_turn")
 
-        return await self._finish_turn(state, session_id, conn, result, pre_turn_hermes_id, cbs.streamed)
+        return await self._finish_turn(
+            state, session_id, conn, result, pre_turn_hermes_id, cbs.streamed,
+            cbs.current_streamed_text or cbs.last_streamed_text,
+        )
 
     def _flush_turn_tool_calls(
         self, cbs: _TurnCallbacks, session_id: str, conn: Any, loop: asyncio.AbstractEventLoop
@@ -911,7 +916,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 turn_state=turn_state,
             )
             # Per-session allocator: a new turn must never reuse a previous turn's
-            # assistant messageId (ACP clients replace the bubble with that id).
+            # assistant messageId (ACP clients append chunks with that id).
             if state.message_ids is None:
                 state.message_ids = AssistantMessageIdAllocator()
             state.message_ids.close()  # new turn -> next chunk opens a fresh id
@@ -919,8 +924,14 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             cbs.step_cb = make_step_cb(conn, session_id, loop, tool_call_ids, tool_call_meta, turn_state)
             message_cb = make_message_cb(conn, session_id, loop, state.message_ids)
 
-            def stream_delta_cb(text: str) -> None:
+            def stream_delta_cb(text: str | None) -> None:
                 cbs.streamed = cbs.streamed or bool(text)
+                if text is None:
+                    if cbs.current_streamed_text:
+                        cbs.last_streamed_text = cbs.current_streamed_text
+                    cbs.current_streamed_text = ""
+                elif text:
+                    cbs.current_streamed_text += text
                 message_cb(text)
 
             cbs.stream_delta_cb = stream_delta_cb
@@ -948,6 +959,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
     async def _finish_turn(
         self, state: SessionState, session_id: str, conn: Any, result: dict, pre_turn_hermes_id: Any,
         streamed_message: bool,
+        streamed_text: str | None = None,
     ) -> PromptResponse:
         """Persist, emit provenance/final text, drain queued prompts, report usage."""
         try:
@@ -977,16 +989,36 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             suppress = interrupted and final_response.startswith(INTERRUPT_WAITING_FOR_MODEL_PREFIX)
             # Send the final text unless already streamed — or if a plugin hook transformed it after.
             if final_response and conn and not suppress and (not streamed_message or result.get("response_transformed")):
-                update = acp.update_agent_message_text(final_response)
+                text = final_response
+                append_transform = False
+                transformed_stream = streamed_message and result.get("response_transformed")
+                if transformed_stream:
+                    original = result.get("pre_transform_response")
+                    # ACP v1 chunks append even when their messageId is unchanged.
+                    # Only a byte-exact observed prefix proves a suffix-only update.
+                    append_transform = (
+                        isinstance(original, str) and original == streamed_text
+                        and final_response.startswith(original)
+                    )
+                    if append_transform:
+                        text = final_response[len(original):]
+                update = acp.update_agent_message_text(text)
+                if transformed_stream and state.message_ids is None:
+                    state.message_ids = AssistantMessageIdAllocator()
                 if state.message_ids is not None:
-                    # A plugin-rewritten reply replaces the streamed bubble (same id); an
-                    # unstreamed final response opens its own.
-                    if streamed_message and result.get("response_transformed"):
+                    if append_transform:
                         update.message_id = state.message_ids.last() or state.message_ids.current()
                     else:
+                        if transformed_stream:
+                            previous_id = state.message_ids.last()
+                            state.message_ids.close()
+                            update.field_meta = {"hermes": {"outputTransform": {
+                                "kind": "new-message", "previousMessageId": previous_id,
+                            }}}
                         update.message_id = state.message_ids.current()
                     state.message_ids.close()
-                await conn.session_update(session_id, update)
+                if text:
+                    await conn.session_update(session_id, update)
 
         finally:
             # Go idle before draining so recursive prompt() calls can acquire the session.
