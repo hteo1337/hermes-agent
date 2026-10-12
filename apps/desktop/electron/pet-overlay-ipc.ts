@@ -142,7 +142,11 @@ export function registerPetOverlayIpc({
     }
   })
   // Main renderer → overlay: forward the latest pet state for the overlay to render.
-  ipcMain.on('hermes:pet-overlay:state', (_event, payload) => {
+  ipcMain.on('hermes:pet-overlay:state', (event, payload) => {
+    if (event.sender !== getMainWindow()?.webContents) {
+      return
+    }
+
     const petOverlayWindow = getPetOverlayWindow()
 
     if (petOverlayWindow && !petOverlayWindow.isDestroyed()) {
@@ -150,7 +154,11 @@ export function registerPetOverlayIpc({
     }
   })
   // Overlay → main renderer: control messages (pop back in, composer submit).
-  ipcMain.on('hermes:pet-overlay:control', (_event, payload) => {
+  ipcMain.on('hermes:pet-overlay:control', (event, payload) => {
+    if (event.sender !== getPetOverlayWindow()?.webContents) {
+      return
+    }
+
     const mainWindow = getMainWindow()
 
     if (!mainWindow || mainWindow.isDestroyed()) {
