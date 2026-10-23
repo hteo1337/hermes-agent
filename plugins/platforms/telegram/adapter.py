@@ -4178,6 +4178,55 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
         """2-per-row layout keeps labels readable on mobile (a 4-button row truncates)."""
         return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
 
+    async def send_cron_approval(
+        self, chat_id: str, content: str, job: Optional[Dict[str, Any]] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> SendResult:
+        """Deliver cron output that asks for a decision with ✅/❌ action buttons.
+
+        Falls back to a plain send whenever the job is not approval-eligible, the
+        output carries no runnable proposal, or anything here fails — a delivery
+        must never be lost just because the button path could not be built.
+        """
+        if not self._bot:
+            return await self.send(chat_id=chat_id, content=content, metadata=metadata)
+        request = None
+        try:
+            from cron import approval_actions as approvals
+            thread_id = self._metadata_thread_id(metadata)
+            request = approvals.create_request(
+                job or {}, content, platform="telegram", chat_id=str(chat_id),
+                thread_id=str(thread_id) if thread_id is not None else None)
+        except Exception as exc:
+            logger.debug("[%s] cron approval request setup failed: %s", self.name, exc)
+            request = None
+        if request is None:
+            return await self.send(chat_id=chat_id, content=content, metadata=metadata)
+        try:
+            from cron.approval_actions import BUTTON_HINT, strip_approval_prompt
+            body = strip_approval_prompt(content) or content
+            note = f"{BUTTON_HINT}\n(`{request.get('id')}` · job: {request.get('job_name') or request.get('job_id')})"
+            text = f"{body}\n\n{note}"
+            if len(text) > 3900:
+                text = text[:3900] + "\n…[truncated; Approve runs the stored full command]"
+            keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton(label, callback_data=data)
+                for label, data in approvals.buttons(request)
+            ]])
+            thread_id = self._metadata_thread_id(metadata)
+            reply_to_id = self._reply_to_message_id_for_send(None, metadata, reply_to_mode=self._reply_to_mode)
+            kwargs: Dict[str, Any] = {
+                "chat_id": normalize_telegram_chat_id(chat_id), "text": text, "parse_mode": None,
+                "reply_markup": keyboard, "reply_to_message_id": reply_to_id, **self._link_preview_kwargs(),
+            }
+            kwargs.update(self._thread_kwargs_for_send(
+                chat_id, thread_id, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode))
+            message = await self._send_message_with_thread_fallback(**kwargs)
+            return SendResult(success=True, message_id=str(message.message_id))
+        except Exception as exc:
+            logger.warning("[%s] send_cron_approval failed: %s", self.name, _redact_telegram_error_text(exc))
+            return await self.send(chat_id=chat_id, content=content, metadata=metadata)
+
     async def send_update_prompt(
         self, chat_id: str, prompt: str, default: str = "", session_key: str = "", metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Send an inline-keyboard Yes/No prompt for the gateway ``/update`` watcher."""
@@ -4700,6 +4749,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
                 return
         for prefix, handler in (
             ("gt:", self._handle_gmail_triage_callback), ("ea:", self._handle_exec_approval_callback),
+            ("ca:", self._handle_cron_approval_callback),
             ("sc:", self._handle_slash_confirm_callback), ("cl:", self._handle_clarify_callback),
             ("update_prompt:", self._handle_update_prompt_callback)):
             if data.startswith(prefix):
@@ -4805,6 +4855,79 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
                 await self._send_message_with_thread_fallback(**send_kwargs)
         except Exception as exc:
             logger.error("[%s] slash-confirm callback failed: %s", self.name, exc, exc_info=True)
+
+    async def _send_plain_followup(self, query, text: str) -> None:
+        """Plain-text follow-up inside the tapped message's topic.
+
+        No markdown: repair output is arbitrary text (paths, quotes, backticks) and
+        must not fail to render. In a private DM topic the reply anchor is kept so
+        the follow-up lands in the same lane as the prompt.
+        """
+        message = getattr(query, "message", None)
+        if message is None:
+            return
+        thread_id = getattr(message, "message_thread_id", None)
+        prompt_message_id = getattr(message, "message_id", None)
+        chat_type = getattr(getattr(message, "chat", None), "type", None)
+        body = text if len(text) <= 3800 else text[:3800] + "\n…[truncated]"
+        send_kwargs: dict[str, Any] = {
+            "chat_id": int(message.chat_id), "text": body, "parse_mode": None,
+            **self._link_preview_kwargs()}
+        is_private_chat = str(getattr(chat_type, "value", chat_type)).lower() in {
+            "private", str(ChatType.PRIVATE).lower(),
+            str(getattr(ChatType.PRIVATE, "value", ChatType.PRIVATE)).lower()}
+        if thread_id is not None:
+            meta: dict[str, Any] = {"thread_id": str(thread_id)}
+            reply_to_id = None
+            if is_private_chat and prompt_message_id is not None:
+                reply_to_id = send_kwargs["reply_to_message_id"] = int(prompt_message_id)
+                meta["telegram_dm_topic_reply_fallback"] = True
+            send_kwargs.update(self._thread_kwargs_for_send(
+                str(message.chat_id), str(thread_id), meta,
+                reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode))
+        await self._send_message_with_thread_fallback(**send_kwargs)
+
+    async def _handle_cron_approval_callback(self, query, data: str, cb: dict[str, Any]) -> None:
+        """``ca:<a|d>:<request_id>`` — approve (and run) or deny a cron job's proposal."""
+        parts = data.split(":", 2)
+        if len(parts) != 3 or parts[1] not in {"a", "d"}:
+            return
+        action = "approve" if parts[1] == "a" else "deny"
+        request_id = parts[2]
+        if not await self._callback_authorized(query, cb, _unauthorized()):
+            return
+        try:
+            from cron import approval_actions as approvals
+        except Exception as exc:
+            logger.error("[%s] cron approval handler unavailable: %s", self.name, exc)
+            await query.answer(text="Approvals are unavailable right now.")
+            return
+        user_id = str(getattr(query.from_user, "id", "") or "")
+        user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
+        claimed, reason = approvals.claim_request(request_id, action=action, user_id=user_id)
+        if claimed is None:
+            toast = {
+                "expired": "This request expired — nothing was run.",
+                "already_resolved": "Already resolved.",
+            }.get(reason, "This request no longer exists.")
+            await query.answer(text=toast[:200])
+            if reason != "missing":
+                await self._edit_md_quiet(query, f"⌛ {toast}")
+            return
+        if action == "deny":
+            await query.answer(text="Denied — nothing was run.")
+            await self._edit_md_quiet(
+                query, approvals.resolve_summary(claimed, action="deny", user=user_display))
+            return
+        await query.answer(text="Approved — running the repair…")
+        await self._edit_md_quiet(
+            query, approvals.resolve_summary(claimed, action="approve", user=user_display))
+        try:
+            ok, output = await asyncio.to_thread(approvals.execute_request, request_id)
+        except Exception as exc:  # noqa: BLE001 - report, never hang the tap unanswered
+            ok, output = False, f"execution crashed: {exc}"
+        status = "✅ Repair completed" if ok else "⚠️ Repair failed"
+        await self._send_plain_followup(query, f"{status}\n\n{output}")
 
     async def _handle_clarify_callback(self, query, data: str, cb: dict[str, Any]) -> None:
         """``cl:<clarify_id>:<idx|other>`` — resolve a clarify prompt or flip to text capture."""

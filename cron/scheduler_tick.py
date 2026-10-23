@@ -106,6 +106,13 @@ def _tick_admitted(
         else:
             drain_in_background()
         _sched._maybe_reap_dead_owners()
+        # Phone answers to cron repair proposals (pull-based, so a restart loses nothing).
+        try:
+            from cron import approval_conduit
+            for _line in approval_conduit.sync():
+                _sched.logger.info("Conduit approval: %s", _line)
+        except Exception as _cc_exc:
+            _sched.logger.debug("Conduit approval sync failed: %s", _cc_exc)
         # Periodic worktree GC (6h, threaded) — the only sweep gateway-only boxes get.
         try:
             _sched._maybe_run_worktree_maintenance()

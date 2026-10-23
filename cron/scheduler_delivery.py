@@ -19,7 +19,7 @@ import subprocess
 import sys
 import threading
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import Any, Awaitable, List, Optional, cast
 
 
 # Log-record parity with the origin module.
@@ -1494,11 +1494,36 @@ def _live_send_text(
     dispatch_lock = threading.Lock()
     dispatch = {"started": False, "abandoned": False}
 
+    # Approval buttons: output that asks for an approve/deny decision goes out
+    # through the adapter's button-capable send, so the operator taps instead of
+    # typing a sentence back. Inspect the CLASS, not the instance: MagicMock
+    # adapters synthesize callable attributes and would look capable everywhere.
+    approval_coro: Optional[Awaitable[Any]] = None
+    send_approval_impl = getattr(type(t.runtime_adapter), "send_cron_approval", None)
+    if callable(send_approval_impl):
+        try:
+            approval_coro = send_approval_impl(
+                t.runtime_adapter,
+                chat_id=str(t.chat_id),
+                content=text_to_send,
+                job=job,
+                metadata=route_metadata,
+            )
+            if not hasattr(approval_coro, "__await__"):
+                approval_coro = None
+        except Exception as approval_exc:
+            logger.debug(
+                "Job '%s': approval-button send setup failed: %s",
+                job.get("id", "?"), approval_exc)
+            approval_coro = None
+
     async def _send_once():
         with dispatch_lock:
             if dispatch["abandoned"]:
                 return None
             dispatch["started"] = True
+        if approval_coro is not None:
+            return await cast(Awaitable[Any], approval_coro)
         return await router._deliver_to_platform(route_target, text_to_send, route_metadata, transport=t.transport)
 
     future = safe_schedule_threadsafe(_send_once(), t.loop)

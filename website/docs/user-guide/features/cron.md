@@ -557,6 +557,47 @@ Doctor never mutates jobs or state — it only reports. Pair it with
 `hermes cron incidents` (durable failure records) and `hermes cron runs`
 (attempt ledger) when digging into a flagged job.
 
+## Approval buttons for repair proposals
+
+Some jobs end their output with a repair they want run — a `Proposed repair:` block whose
+approval line used to say `Approve: reply ok, fix it`. On Telegram those messages now carry
+**✅ Approve / ❌ Deny** buttons instead, so the decision is a tap, not a sentence typed back.
+
+How it works:
+
+- The output is scanned for a fenced command under `Proposed repair:` (or for an explicit
+  `Approve:` line). The command, plus any `- Why:` / `- Risk:` lines, is stored in
+  `~/.hermes/cron/approval_actions.json` — the message itself only says which job proposed it.
+- Tapping **Approve** runs that stored command on the host and posts its output as a reply;
+  **Deny** runs nothing. Either way the decision is recorded with who made it.
+- Requests are single-use. A tap can only land once (atomic claim under a file lock), and a
+  pending request expires after 48 hours so yesterday's recommendation never runs today.
+- The typed `Approve:`/`Disapprove:` lines are stripped from the delivered text, since the
+  buttons replace them.
+
+Which jobs get buttons is an allowlist, matched on job name:
+
+| Job name | Why it's trusted |
+|----------|------------------|
+| `Hermes healthcheck` | Proposes `hermes gateway restart`-style repairs on a fault |
+| `openclaw healthcheck` | Proposes `openclaw gateway restart`-style repairs |
+| `oauth-token-health` | Proposes a local `launchctl kickstart` + re-check |
+
+Add more with an env var (comma-separated names, case/`-`/`_`-insensitive):
+
+```bash
+HERMES_CRON_APPROVAL_JOBS="my-repair-job,another-job" hermes gateway restart
+```
+
+Only the command text is executed, never the message: a job whose output is spoofed elsewhere
+still needs a stored, unexpired request that this bot sent to you. Whole-machine commands
+(`rm -rf /`, fork bombs, `mkfs` on a device, shutdowns) are rejected before the request is
+created, and the delivered message falls back to plain text so nothing is lost.
+
+Outside Telegram (or when the live gateway isn't holding the platform — a job triggered with
+`hermes cron run` from a shell), the message is delivered as plain text as before; only the
+in-gateway delivery can attach buttons.
+
 ## Delivery options
 
 When scheduling jobs, you specify where the output goes:
