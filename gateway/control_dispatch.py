@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 import json
 from typing import Callable
 
@@ -20,6 +21,10 @@ class ControlRequestDispatcher:
             'cron-fire': ThreadPoolExecutor(thread_name_prefix='gateway-cron-fire'),
         }
 
+    async def run_control(self, handler):
+        return await asyncio.get_running_loop().run_in_executor(
+            self._controls, copy_context().run, handler)
+
     async def dispatch(
         self, handler: Callable[[bytes, str | None], bytes], raw: bytes, peer: str | None,
     ) -> bytes:
@@ -31,7 +36,7 @@ class ControlRequestDispatcher:
         # and authenticated peer before invoking either private operation.
         verb = request.get('verb') if isinstance(request, dict) else None
         executor = self._by_verb.get(verb, self._controls) if isinstance(verb, str) else self._controls
-        return await asyncio.get_running_loop().run_in_executor(executor, handler, raw, peer)
+        return await asyncio.get_running_loop().run_in_executor(executor, copy_context().run, handler, raw, peer)
 
     def close(self) -> None:
         # Never run queued mutations after listener shutdown. In-flight handlers retain
