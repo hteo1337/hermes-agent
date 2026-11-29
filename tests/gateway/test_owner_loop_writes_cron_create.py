@@ -68,3 +68,49 @@ def test_cron_submit_creation_commit_waits_off_the_owner_loop(tmp_path, monkeypa
             asyncio.run(probe())
         finally:
             db.close()
+
+
+
+def test_cron_submit_prepares_policy_off_the_owner_loop(tmp_path, monkeypatch):
+    from gateway import session_policy
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'model': {}, 'platform_toolsets': {'cli': []}})
+    entered, released = threading.Event(), threading.Event()
+    original = session_policy.build_policy
+    timed_out = []
+
+    def prepare(*args, **kwargs):
+        entered.set()
+        if not released.wait(2):
+            timed_out.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(session_policy, 'build_policy', prepare)
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local', model='fixture')
+        db = storage_handle(tmp_path)
+        runner = SimpleNamespace(_draining=False, session_store=SessionStore(tmp_path / 'sessions', GatewayConfig()),
+                                 adapters={})
+        authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id='test', persistence=db,
+                                     epoch=db.runtime.begin_epoch(instance_id='test'))
+        monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+        runner.session_authority = authority
+        params = {'job_id': job['id'], 'request_id': 'fire', 'extra_prompt': None}
+
+        async def check():
+            submit = asyncio.create_task(session_cron.operation(authority, 'submit', params))
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                assert not timed_out, 'policy preparation blocked the gateway event loop'
+            finally:
+                released.set()
+                receipt = await submit
+            assert len(db.admissions.list(session_id=receipt['session_id'], pending_only=False)) == 1
+            assert await session_cron.operation(authority, 'submit', params) == receipt
+
+        try:
+            asyncio.run(check())
+        finally:
+            released.set()
+            db.close()

@@ -161,3 +161,54 @@ async def test_profile_middleware_binds_auth_before_handler(
         assert (await accepted.json())["profile"] == "worker"
 
 
+
+
+
+@pytest.mark.asyncio
+async def test_profile_middleware_prepares_terminal_scope_off_loop(adapter, tmp_path, monkeypatch):
+    import asyncio
+    from pathlib import Path
+    import threading
+
+    from gateway.platforms.api_server import _api_request_profile
+    from hermes_constants import get_hermes_home
+    from tools import terminal_scope
+
+    worker = tmp_path / "profiles" / "worker"
+    worker.mkdir(parents=True)
+    (worker / ".env").write_text("API_SERVER_KEY=isolated-worker-fixture\n", encoding="utf-8")
+    owner_thread = threading.get_ident()
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    original = terminal_scope.prepare_profile_terminal_scope
+    ss.set_multiplex_active(True)
+    monkeypatch.setattr(adapter, "_resolve_request_profile", lambda _: "worker")
+    monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda _: worker)
+
+    def prepare(home, **kwargs):
+        calls.append((home, threading.get_ident()))
+        entered.set()
+        release.wait(2)
+        return original(home, **kwargs)
+
+    monkeypatch.setattr(terminal_scope, "prepare_profile_terminal_scope", prepare)
+
+    async def handler(_):
+        assert _api_request_profile.get() == "worker"
+        assert Path(get_hermes_home()) == worker
+        assert ss.get_secret("API_SERVER_KEY") == "isolated-worker-fixture"
+        assert terminal_scope.get_terminal_scope() is not None
+        return "ok"
+
+    response = asyncio.create_task(adapter._make_profile_prefix_middleware()(object(), handler))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        assert len(calls) == 1
+        assert calls[0][0] == worker and calls[0][1] != owner_thread
+        assert not response.done()
+    finally:
+        release.set()
+        result = await response
+    assert result == "ok"
+    assert _api_request_profile.get() is None
+    assert ss.current_secret_scope() is None

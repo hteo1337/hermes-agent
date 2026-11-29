@@ -103,16 +103,12 @@ def _actor(authority, actor):
     return SessionActor(CRON_PRINCIPAL_ID, authority.profile_id, actor.capabilities, actor.transport_id)
 
 
-def _create(authority, actor, params):
+def _prepare_create(authority, actor, params):
     from cron.jobs import get_job
     from persistence.authority.bindings import local_session_id
-    from gateway.session_local_recovery import restore_local_session
-    from gateway.session_policy import build_policy, bind_launch_key
+    from gateway.session_policy import build_policy
     from gateway.run import _load_gateway_config
     from cron.scheduler import _load_cron_job_config
-    from gateway.config import Platform
-    from gateway.session import SessionSource, SessionEntry
-    from gateway.session_lifecycle import _now
 
     if set(params) != {'job_id', 'request_id', 'extra_prompt'}:
         raise AuthorityRefusal('invalid_params')
@@ -123,7 +119,7 @@ def _create(authority, actor, params):
     execution_id, request_id = request_id, cron_request_id(jid, request_id)
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
     if authority_persistence(authority).sessions.get(sid) is not None:
-        return restore_local_session(authority, sid), request_id
+        return sid, request_id, None, None
     if ':' in execution_id:
         # Fresh admissions only: ``cron:<job>:<execution>`` then splits at its one ``:`` after the
         # job. Ledger ids are hex, so only a hand-made id has one; an identity admitted before this
@@ -140,8 +136,20 @@ def _create(authority, actor, params):
     policy = build_policy(launch, config, private_secrets=private)
     policy = replace(policy, source='cron', platform='cron', model=_load_cron_job_config(job, jid, job.get('name') or jid).model,
                      request_json=json.dumps({'cron_job': job, 'extra_prompt': extra, 'request_id': request_id}))
+    return sid, request_id, policy, private
+
+
+def _finish_create(authority, actor, staged):
+    from gateway.session_local_recovery import local_source, restore_local_session
+    from gateway.session_policy import bind_launch_key
+    from gateway.config import Platform
+    from gateway.session import SessionEntry
+    from gateway.session_lifecycle import _now
+
+    sid, request_id, policy, private = staged
+    if policy is None:
+        return restore_local_session(authority, sid), request_id
     policy = bind_launch_key(authority, sid, policy, None, config_secrets=private)
-    from gateway.session_local_recovery import local_source
     source = local_source(authority, sid, actor.subject)
     route = authority.runner.session_store._generate_session_key(source)
     now = _now()
@@ -196,10 +204,14 @@ async def operation(authority, name, params, actor=None):
         return state
     if name == 'submit':
         authority._require_admission_open()
-        from gateway.session_authorities import owner_scope
-        # The job id, jobs file and gateway config belong to the OWNING profile.
-        with owner_scope(authority):
-            ref, request_id = _create(authority, actor, params)
+        from gateway.session_authorities import async_owner_scope
+        # Profile binding, job reads and policy serialization must not stall
+        # the owner loop. Only bind launch secrets and restore routes on it.
+        async with async_owner_scope(authority):
+            staged = await asyncio.to_thread(_prepare_create, authority, actor, params)
+            require_serving(authority)
+            authority._require_admission_open()
+            ref, request_id = _finish_create(authority, actor, staged)
         from functools import partial
         from gateway.session_runtime_workers import tracked_write
         if isinstance(ref, dict):

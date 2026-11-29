@@ -31,14 +31,13 @@ KEPT_ON_LOOP = {
     # Registered in the same step as the delivery waiter: an await here lets a settled drain hand the
     # reply to that waiter and the read then drop it (``admit_message``).
     ('gateway/session_ingress.py', 'admit_message'),
-    # A cron fire's exact-retry check before its off-loop creation commit (``_create``).
-    ('gateway/session_cron.py', '_create'),
     # The routing index's one-time load in a fresh process.
     ('gateway/session_persistence.py', '_load_routing_rows_locked'),
 }
 # The hot paths: a running cron job's poll (every <= 2 s per job) and the FIFO claim's reads (every
 # turn). Their direct reads (the innermost caller of the store) must never be on the loop again.
 MOVED_OFF_LOOP = {('gateway/session_cron.py', 'operation'), ('gateway/session_cron.py', '_read_admission'),
+                  ('gateway/session_cron.py', '_prepare_create'),
                   ('gateway/session_authority.py', '_claim_next'), ('gateway/session_results.py', 'admission_result')}
 HOT_READS = {('persistence/sqlite/authority/_admission_store.py', 'get_session_admission'),
              ('persistence/sqlite/authority/_admission_store.py', 'list_session_admissions'),

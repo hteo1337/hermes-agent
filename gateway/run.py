@@ -1799,11 +1799,21 @@ def _profile_runtime_scope(
         tokens.reset()
 
 
+def _prepare_profile_runtime_scope(profile_home: Path):
+    """Capture this profile's complete scope in a worker, including terminal policy."""
+    from tools.terminal_scope import get_terminal_scope
+
+    secrets = _load_profile_secret_scope(profile_home)
+    with _profile_runtime_scope(profile_home, secrets):
+        return secrets, get_terminal_scope()
+
+
 @_asynccontextmanager
 async def _async_profile_runtime_scope(profile_home: Path):
-    """Enter a profile scope without loading secret files on the event loop."""
-    secrets = await asyncio.to_thread(_load_profile_secret_scope, Path(profile_home))
-    with _profile_runtime_scope(Path(profile_home), secrets):
+    """Bind the profile without reading secret or terminal files on the gateway loop."""
+    home = Path(profile_home)
+    secrets, terminal = await asyncio.to_thread(_prepare_profile_runtime_scope, home)
+    with _profile_runtime_scope(home, secrets, prepared_terminal_scope=terminal):
         yield
 
 

@@ -1517,25 +1517,24 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return resolve_request_profile(self, request)
 
     @staticmethod
-    def _profile_scope(profile: Optional[str]):
-        """Enter the multiplex profile runtime scope, or a no-op when unset. No prefix AND
-        multiplexing active enters the DEFAULT profile's scope (an unscoped run would raise
-        UnscopedSecretError on its first credential read); single-profile gateways no-op.
-
-        Single-profile gateways keep the no-op — ``get_secret`` falls through to ``os.environ`` there,
-        unchanged. See #61276.
-        """
+    def _profile_home(profile: Optional[str]):
+        """No prefix on a multiplexer still uses the default profile; standalone is unscoped."""
         if not profile:
             with suppress(Exception):
                 from agent.secret_scope import is_multiplex_active
                 if is_multiplex_active():
-                    from gateway.run import _profile_runtime_scope
                     from hermes_constants import get_hermes_home
-                    return _profile_runtime_scope(get_hermes_home())
-            return nullcontext()
-        from gateway.run import _profile_runtime_scope
+                    return get_hermes_home()
+            return None
         from hermes_cli.profiles import get_profile_dir
-        return _profile_runtime_scope(get_profile_dir(profile))
+        return get_profile_dir(profile)
+
+    @staticmethod
+    def _profile_scope(profile: Optional[str]):
+        """Synchronous scope for already off-loop API turn workers."""
+        from gateway.run import _profile_runtime_scope
+        home = APIServerAdapter._profile_home(profile)
+        return _profile_runtime_scope(home) if home is not None else nullcontext()
 
     async def _handle_profile_ingress(self, request: web.Request) -> web.StreamResponse:
         """``/p/<profile>/<tail>`` → the served profile's shared-listener adapter (already scoped by the
@@ -1556,7 +1555,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 return rejection_response(request)
             token = _api_request_profile.set(profile)
             try:
-                with self._profile_scope(profile):
+                from gateway.run import _async_profile_runtime_scope
+                home = self._profile_home(profile)
+                if home is None:
+                    return await handler(request)
+                async with _async_profile_runtime_scope(home):
                     return await handler(request)
             finally:
                 _api_request_profile.reset(token)
