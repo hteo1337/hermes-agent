@@ -1535,6 +1535,42 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($desktopBoot.get().error).toBeNull()
   })
 
+  it.each(['settings', 'sessions'])('a stalled reconnect %s refresh does not block the next dial', async blocked => {
+    const held = deferred<void>()
+    let latePublication: boolean | undefined
+    const refresh = vi.fn(async (shouldPublish?: () => boolean) => {
+      if (FakeWebSocket.instances.length === 2) {
+        await held.promise
+        latePublication = shouldPublish?.()
+      }
+    })
+    render(<Harness
+      refreshHermesConfig={blocked === 'settings' ? (_force, shouldPublish) => refresh(shouldPublish) : undefined}
+      refreshSessions={blocked === 'sessions' ? refresh : undefined}
+    />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+
+    act(() => FakeWebSocket.instances[0].drop())
+    await advanceBackoff()
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect($gatewayState.get()).toBe('open')
+    expect(refresh).toHaveBeenCalledTimes(2)
+
+    // The second socket closes while its post-dial REST read is still pending.
+    act(() => FakeWebSocket.instances[1].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000)
+    })
+    await advanceBackoff()
+    expect(FakeWebSocket.instances).toHaveLength(3)
+    expect($gatewayState.get()).toBe('open')
+
+    held.resolve()
+    await flushAsync()
+    expect(latePublication).toBe(false)
+  })
+
   it('a getConnection() that hangs on reconnect does not permanently latch the backoff loop (#93454)', async () => {
     // Repro: a remote gateway drops, the backoff loop kicks off a reconnect,
     // and the IPC round-trip into main (desktop.getConnection) never settles

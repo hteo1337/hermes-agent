@@ -677,8 +677,23 @@ export function useGatewayBoot({
         // A manual retry may finish after the user has moved to another route.
         if (!manual || (isActivePrimary() && gatewayActivationEpoch() === manual.activationEpoch)) {
           reconcileBusyStatesOnReconnect()
-          await callbacksRef.current.refreshHermesConfig().catch(() => undefined)
-          await callbacksRef.current.refreshSessions().catch(() => undefined)
+          // These reads are non-fatal once the socket is open. An IPC call that
+          // never settles must not hold the reconnect latch across a later drop.
+          const refreshEpoch = gatewayActivationEpoch()
+          let publish = true
+          const shouldPublish = () =>
+            publish && !cancelled && gatewayOpen() && dialRevision === primaryRouteRevision &&
+            refreshEpoch === gatewayActivationEpoch()
+
+          await withTimeout(
+            Promise.allSettled([
+              callbacksRef.current.refreshHermesConfig(false, shouldPublish),
+              callbacksRef.current.refreshSessions(shouldPublish)
+            ]),
+            RECONNECT_ATTEMPT_TIMEOUT_MS,
+            'Timed out refreshing Hermes after reconnect',
+            () => { publish = false }
+          ).catch(() => undefined)
         }
       } catch (err) {
         // OAuth session expired mid-reconnect: surface the actionable "sign in
