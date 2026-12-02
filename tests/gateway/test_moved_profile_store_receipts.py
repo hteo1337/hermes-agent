@@ -47,10 +47,11 @@ async def test_local_session_survives_its_home_moving(tmp_path, authority_for):
     old_home, new_home = str(tmp_path / 'mac' / 'work'), str(tmp_path / 'cloud' / 'work')
     ref = _create(await authority_for(old_home, 'mac'), 'bot-chat')
 
-    # The same store, now served from another path: the cold boot restores the session.
+    # The same store, now served from another path, restores on first authorization.
     moved = await authority_for(new_home, 'cloud')
-    assert ref.session_id in moved.sessions
+    assert ref.session_id not in moved.sessions
     moved.authorize(SessionActor('owner', new_home, _CAPS, 'peer'), SessionRef(new_home, ref.session_id), 'session:submit')
+    assert ref.session_id in moved.sessions
 
 
 @pytest.mark.asyncio

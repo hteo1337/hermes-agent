@@ -10,7 +10,7 @@ async def test_branch_restart_resume_keeps_source_and_route_for_default_and_seco
     from gateway.run import _profile_runtime_scope
     from gateway.run_runtime import initialize_gateway_runtime
     from gateway.runtime_ownership import process_ownership
-    from gateway.session_contract import SessionActor
+    from gateway.session_contract import SessionActor, SessionRef
     from gateway.session_local import create_local_session
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_mutations import mutate_session
@@ -48,9 +48,9 @@ async def test_branch_restart_resume_keeps_source_and_route_for_default_and_seco
         await initialize_gateway_runtime(second)
         for name, (home, sid, route, parent_origin) in branched.items():
             authority = second.session_authorities.for_home(home)
-            assert sid in authority.sessions, f'{name}: branched session paused on cold recovery'
+            assert sid not in authority.sessions, name
             with _profile_runtime_scope(home, {}):
-                restore_local_session(authority, sid)
+                assert restore_local_session(authority, sid) == SessionRef(authority.profile_id, sid), name
             live = authority.sessions[sid]
             assert live.route == route
             assert live.source.to_dict() == {**parent_origin, 'chat_id': sid}

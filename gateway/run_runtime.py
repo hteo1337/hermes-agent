@@ -92,24 +92,6 @@ async def _prewarm_profile_stores(runner, homes):
                          return_exceptions=True)
 
 
-def pin_launch_store():
-    """Open the launch profile's state.db in the calling (worker) thread and hold one storage handle
-    on it, so the synchronous ``SessionStore`` open inside ``GatewayRunner()`` on the loop shares the
-    open store instead of running the schema setup. None when the open fails: the store's own open
-    then reports and backs off exactly as before."""
-    from persistence_assembly import open_persistence, profile_scope
-    try:
-        return open_persistence(profile_scope(), eager=True)
-    except Exception:
-        logger.debug('launch state.db prewarm failed; the store open reports it', exc_info=True)
-        return None
-
-
-def unpin_launch_store(handle):
-    if handle is not None:
-        handle.close()
-
-
 def _store_open_failure(runner, home):
     """Why *home*'s ``state.db`` has no handle: the scoped handle caches answer None for a failed open
     (and while they back off), so the park reason named an ownership mismatch over the real cause, a
@@ -215,7 +197,7 @@ async def initialize_gateway_runtime(runner):
     # Publish this boot's verdict (an empty map clears a previous run's parked set).
     _record_parked_profiles(parked_profile_map(runner))
     runner.session_ticket_store = TicketStore(instance_id, registry.profile_ids())
-    release_unknown_turn_markers(runner)
+    await asyncio.to_thread(release_unknown_turn_markers, runner)
 
 
 def release_unknown_turn_markers(runner):
@@ -661,6 +643,7 @@ def _native_recovery_bindings(runner, authority):
     (#148023). Only reads happen here; the sources it restores are fresh copies, and the adapter
     egress caches are primed on the loop (``_prime_recovered_egress``).
     """
+    from gateway.config import Platform
     from gateway.session_authorities import owner_scope
     from gateway.session_native_recovery_routes import recovered_native_source
     from gateway.session_persistence import authority_persistence
@@ -669,8 +652,11 @@ def _native_recovery_bindings(runner, authority):
         if (store := authority_persistence(authority)) is None:
             raise StoreUnavailable(f'no storage handle for {authority.profile_id}')
         pending = store.admissions.pending_targets(statuses=frozenset({'queued', 'unknown'}))
+        if not pending:
+            return pending, []
         bindings = [(owner, origin, runner._adapter_for_source(origin))
-                    for entry in runner.session_store.list_sessions() if entry.origin is not None
+                    for entry in runner.session_store.list_sessions()
+                    if entry.origin is not None and entry.origin.platform != Platform.LOCAL
                     for owner in [authority.logical_owner(entry.session_id)] if owner in pending
                     for origin in [recovered_native_source(runner, authority, entry, owner)]]
     return pending, bindings
@@ -818,7 +804,7 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
     for authority in _authorities(runner):
         try:
             from gateway.session_acp_lifecycle import end_idle_acp_sessions
-            end_idle_acp_sessions(authority)
+            await end_idle_acp_sessions(authority)
         except Exception:
             # Best-effort bookkeeping: a store that cannot answer, or a module that no longer imports
             # (its tree replaced under this process), must not abort the stop sequence.

@@ -44,7 +44,7 @@ def session_repository_type():
 def policy_key(session_id=""):
     """The ``state_meta`` key of *session_id*'s creation receipt (with no id, the key prefix), for a raw write or read
     of a receipt no verb writes (a partial, old-shaped or undecodable one)."""
-    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+    from persistence.sqlite._policy_index import POLICY_PREFIX
     return POLICY_PREFIX + session_id
 
 

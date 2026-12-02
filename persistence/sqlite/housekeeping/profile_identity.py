@@ -13,7 +13,8 @@ from persistence.housekeeping.profile_identity import (
 )
 
 from .._backend import SQLiteStore, register_repository, translated
-from ..conversation._store.local import API_BINDING_PREFIX, POLICY_PREFIX
+from .._policy_index import POLICY_PREFIX
+from ..conversation._store.local import API_BINDING_PREFIX
 from ..gateway._local_lineage import _receipt
 
 __all__ = ["SQLiteProfileIdentityRepository"]

@@ -18,6 +18,10 @@ from persistence.core.identity import SessionId
 from session_rules.legacy_local import not_client_labels
 from session_rules.local_create import same_create_retry
 
+from .._policy_index import (
+    POLICY_PREFIX, decode_policy_receipt, orphan_policy_targets, policy_ids_for_source, policy_summaries, policy_summary,
+)
+from ..conversation._store.sql_common import _sql_session_last_active
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
 from ._runtime import _epoch, _json
 
@@ -34,7 +38,6 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
     encoded = _json(receipt)
     receipt = json.loads(encoded)
     sid, route = receipt['session_id'], receipt['route']
-    from ..conversation._store.local import POLICY_PREFIX
     key = POLICY_PREFIX + sid
     def write(conn):
         _epoch(conn, epoch)
@@ -115,16 +118,12 @@ def release_handed_off_receipts(holder, *, epoch, lanes):
 
 
 def local_receipt(holder, session_id):
-    from ..conversation._store.local import POLICY_PREFIX
     with holder._read_ctx() as conn:
         row = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
     if row is None:
         raise AuthorityRefusal('storage_unavailable')
     try:
-        value = json.loads(row[0])
-        if not isinstance(value, dict):
-            raise ValueError('invalid receipt')
-        return value
+        return decode_policy_receipt(row[0])
     except (TypeError, ValueError) as exc:
         raise AuthorityRefusal('storage_unavailable') from exc
 
@@ -159,7 +158,6 @@ def legacy_adoption_scan(holder, owner):
     """``(ids, marked)`` in one read: the candidate session ids ordered by start time then id (a legacy local
     source, or a routeless row whose label :func:`not_client_labels` does not refuse under *owner*), and the ids
     carrying a local creation receipt or a legacy binding (key prefix stripped)."""
-    from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_migration import LEGACY_PREFIX
     local = tuple(sorted(LEGACY_LOCAL_SOURCES))
     refused = tuple(sorted(not_client_labels(owner)))
@@ -182,35 +180,57 @@ def handoff_head(holder, session_id):
     ``/new`` segment, then that segment's compression tip), never from an earlier segment; any other
     row from its compression tip."""
     from ..conversation._store.compression import get_compression_tip
-    from ..conversation._store.local import POLICY_PREFIX, _policy_target, local_lineage_owner
+    from ..conversation._store.local import local_lineage_owner
     with holder._read_ctx() as conn:
         owner = local_lineage_owner(conn, session_id)
-        saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + owner,)).fetchone()
-    target = _policy_target(saved[0]) if saved else None
+        target = policy_summary(conn, owner).get('entry', {}).get('session_id')
+    target = target if isinstance(target, str) else None
     start = target or session_id
     return (owner if target else None), get_compression_tip(holder, start) or start
 
 
-# The receipts boot restores: an open row (or one compressed away, for its catch-up), unsettled input
-# or a stored close. An ended session keeps its receipt and stays resumable; ``authorize`` restores it
-# on first touch, so the live registry no longer grows with every session ever opened (#143547 LC-36).
-_BOOT_RECEIPTS_SQL = (
-    "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
-    "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
-    "WHERE m.key LIKE ? AND (s.ended_at IS NULL OR s.end_reason = 'compression' "
-    "OR EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = substr(m.key, ?) "
-    "AND a.status IN ('queued','started','unknown')) "
-    "OR EXISTS (SELECT 1 FROM state_meta c WHERE c.key = ? || substr(m.key, ?)))")
-
-
-def local_receipt_ids(holder):
-    """The ids of the receipts boot restores, in one read."""
-    from ..conversation._store.local import POLICY_PREFIX
-    from ..conversation._store.retirement import VIEWER_CLOSE_PREFIX as CLOSE_PREFIX
-    start = len(POLICY_PREFIX) + 1
+def boot_open_sessions(holder):
+    activity_sql = _sql_session_last_active('s')
+    opened = {}
     with holder._read_ctx() as conn:
-        return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start, CLOSE_PREFIX, start))]
+        for key, compressed, activity in orphan_policy_targets(conn, activity_sql):
+            if compressed:
+                tip = _open_compression_tip(conn, key, activity_sql)
+                if tip is None:
+                    continue
+                activity = tip[0]
+            opened[key[len(POLICY_PREFIX):]] = activity
+    return opened
+
+
+def _open_compression_tip(conn, key, activity_sql):
+    raw = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+    try:
+        continuation = adoptable_compression(conn, decode_policy_receipt(raw[0]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if continuation is None:
+        return None
+    return conn.execute(
+        f'SELECT {activity_sql} FROM sessions s WHERE s.id=? AND s.ended_at IS NULL',
+        (continuation[0][-1],),
+    ).fetchone()
+
+
+def boot_pending_sessions(holder):
+    with holder._read_ctx() as conn:
+        return {sid: bool(unknown) for sid, unknown in conn.execute(
+            "SELECT target_session_id, MAX(status = 'unknown') FROM session_admissions "
+            "WHERE status IN ('queued','started','unknown') "
+            "AND EXISTS (SELECT 1 FROM state_meta WHERE key=? || target_session_id) "
+            "GROUP BY target_session_id", (POLICY_PREFIX,))}
+
+
+def route_target(holder, session_id):
+    with holder._read_ctx() as conn:
+        summary = policy_summary(conn, session_id)
+    route, target = summary.get('route'), summary.get('entry', {}).get('session_id')
+    return (route if isinstance(route, str) else None, target if isinstance(target, str) else None)
 
 
 def end_idle_local_session(holder, *, epoch, session_id, target_id, reason):
@@ -234,7 +254,6 @@ def end_idle_local_session(holder, *, epoch, session_id, target_id, reason):
 
 def local_physical_target(conn, session_id):
     """Resolve a local owner's current transcript on the caller's transaction."""
-    from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import validate_local_lineage
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                          (POLICY_PREFIX + session_id,)).fetchone()
@@ -319,7 +338,6 @@ def adopt_untracked_compression(holder, *, epoch, session_id, expected):
     it, nothing else. The stored receipt must still be *expected* (a ``SessionBinding``), the copy the
     caller checked against its owner. Anything else is left for validation to refuse, unchanged.
     """
-    from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import _commit_local_target, validate_local_lineage
     def write(conn):
         _epoch(conn, epoch)
@@ -342,7 +360,6 @@ def adopt_untracked_compression(holder, *, epoch, session_id, expected):
 
 def reset_local_target(holder, *, epoch, parent_session_id, entry):
     from ..conversation._store.compression import _publish_child_session_row
-    from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import advance_local_target, validate_local_lineage
     from ..conversation._store.messages import _bump_conversation_generation
     def write(conn):
@@ -389,37 +406,30 @@ def target_has_history(holder, session_id):
         return not unused_session(conn, session_id)
 
 
-def local_session_ids(holder):
-    """Every id holding a creation receipt, in store order."""
-    from ..conversation._store.local import POLICY_PREFIX
+def local_session_ids(holder, *, source=None):
+    """Receipt IDs, optionally filtered by the recorded policy source."""
     with holder._read_ctx() as conn:
+        if source is not None:
+            return policy_ids_for_source(conn, source)
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            'SELECT key FROM state_meta WHERE key LIKE ?', (POLICY_PREFIX + '%',))]
+            'SELECT key FROM state_meta WHERE key GLOB ?', (POLICY_PREFIX + '*',))]
 
 
 def local_lineages(holder):
-    """``(owner, lineage)`` of every receipt, as the catalog reads them: an undecodable receipt, a non-string owner
-    or a non-list lineage is skipped, and non-string members are dropped."""
-    from ..conversation._store.local import POLICY_PREFIX
+    """Local receipt owners and their physical segments for the catalog."""
     found = []
     with holder._read_ctx() as conn:
-        rows = conn.execute('SELECT value FROM state_meta WHERE key GLOB ?', (POLICY_PREFIX + '*',)).fetchall()
-    for (raw,) in rows:
-        try:
-            receipt = json.loads(raw)
-        except (TypeError, ValueError):
-            continue
-        owner = receipt.get('session_id') if isinstance(receipt, dict) else None
-        lineage = receipt.get('lineage') if isinstance(owner, str) else None
-        if isinstance(lineage, list):
-            found.append((owner, [physical for physical in lineage if isinstance(physical, str)]))
+        for _, receipt in policy_summaries(conn):
+            owner, lineage = receipt.get('session_id'), receipt.get('lineage')
+            if isinstance(owner, str) and isinstance(lineage, list):
+                found.append((owner, [physical for physical in lineage if isinstance(physical, str)]))
     return found
 
 
 def binding_marks(holder, session_id, lineage_of=None):
     """``(policy, legacy, lineage owner)``: whether a creation receipt and a legacy binding exist for *session_id*,
     and with *lineage_of* and either present, ``local_lineage_owner(lineage_of)``, in one read."""
-    from ..conversation._store.local import POLICY_PREFIX, local_lineage_owner
+    from ..conversation._store.local import local_lineage_owner
     from ..conversation._store.local_migration import LEGACY_PREFIX
     with holder._read_ctx() as conn:
         policy = conn.execute('SELECT 1 FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()

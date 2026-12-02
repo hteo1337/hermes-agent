@@ -32,6 +32,14 @@ def _is_dump_of(name: str, ids: frozenset[str]) -> bool:
     return any(ch == "_" and i < tail_room and body[:i] in ids for i, ch in enumerate(body))
 
 
+def _safe_artifact_id(sid: str) -> bool:
+    # Case-insensitive filesystems can alias reserved artifact names.
+    name = sid.casefold()
+    return bool(name and name not in {".", "..", "sessions"}
+                and not name.startswith(("session_", "request_dump_"))
+                and not any(char in name for char in "/\\:\x00"))
+
+
 @dataclass(frozen=True, slots=True)
 class SessionArtifacts:
     """Where a scope's per-session files live; passed by the caller to ``RoutingRepository.prune_never_active``."""
@@ -52,13 +60,15 @@ class SessionArtifacts:
         return sorted(self.transcript_dir / name for name in names if _is_dump_of(name, ids))
 
     def paths_for(self, session_id: SessionId) -> tuple[Path, ...]:
-        """Existing request dumps plus the three transcript and snapshot paths whether or not they exist."""
+        """Literal artifact paths for a safe ID, including any existing request dumps."""
         sid = str(session_id)
+        if not _safe_artifact_id(sid):
+            return ()
         return tuple(self._fixed_paths(sid) + self._request_dumps(frozenset((sid,))))
 
     def remove_for(self, session_ids: Iterable[SessionId]) -> None:
         """Unlink every artifact of every id, best-effort: missing files and ``OSError`` are ignored."""
-        ids = frozenset(str(sid) for sid in session_ids)
+        ids = frozenset(sid for sid in map(str, session_ids) if _safe_artifact_id(sid))
         if not ids:
             return
         for path in [p for sid in sorted(ids) for p in self._fixed_paths(sid)] + self._request_dumps(ids):

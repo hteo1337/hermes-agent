@@ -20,11 +20,15 @@ def _route_snapshot(store, route):
 
 def _prepare(authority, schedule):
     from gateway.session_local_recovery import (
-        _CatchUpPending, _ReceiptRefused, _stray_route_target, local_receipt_ids, prepare_local_session,
+        _CatchUpPending, _ReceiptRefused, _stray_route_target, prepare_local_session,
     )
     from gateway.session_viewer_close import persisted_closes, startup_orphan_delays
-    store, prepared, pending, retry = authority.runner.session_store, {}, {}, []
-    for sid in local_receipt_ids(authority):
+    store = authority.runner.session_store
+    bindings = authority_persistence(authority).bindings
+    pending = bindings.boot_pending_sessions()
+    closes = persisted_closes(authority)
+    prepared, retry = {}, []
+    for sid in dict.fromkeys((*pending, *closes)):
         try:
             item = prepare_local_session(authority, sid, catch_up=False)
             receipt, _, route, _, _ = item
@@ -33,16 +37,14 @@ def _prepare(authority, schedule):
                 snapshot = _route_snapshot(store, route)
                 stray = snapshot is not None and _stray_route_target(authority, receipt, snapshot[0])
             prepared[sid] = item, (snapshot, stray)
-            pending[sid] = authority_persistence(authority).admissions.list(session_id=sid)
         except _CatchUpPending:
             retry.append(sid)
         except _ReceiptRefused:
             continue
         except AuthorityRefusal as exc:
             logger.warning('Local session %s paused: %s', sid, exc.reason)
-    closes = persisted_closes(authority) if schedule else {}
-    orphans = [sid for sid, rows in pending.items() if not any(r.status == 'unknown' for r in rows)]
-    delays = startup_orphan_delays(authority, orphans) if schedule else {}
+    excluded = closes.keys() | {sid for sid, unknown in pending.items() if unknown}
+    delays = startup_orphan_delays(authority, excluded) if schedule else {}
     return prepared, pending, closes, delays, retry
 
 
@@ -81,9 +83,8 @@ def _publish_closes(authority, published, pending, closes, delays, previous_clos
         _PendingClose, arm_orphan_close, forget_persisted_close, settle_viewer_close,
     )
     for sid in published:
-        rows = pending[sid]
-        unknown = any(row.status == 'unknown' for row in rows)
-        if rows and not unknown:
+        unknown = pending.get(sid, False)
+        if sid in pending and not unknown:
             authority._schedule(SessionRef(authority.profile_id, sid))
         live = authority.sessions[sid]
         if live.viewer_revision != viewers.get(sid, 0):
@@ -98,8 +99,12 @@ def _publish_closes(authority, published, pending, closes, delays, previous_clos
                 authority._schedule(SessionRef(authority.profile_id, sid))
                 if unknown:
                     track_mutation(authority, settle_viewer_close(authority, sid))
-        if sid in delays and sid not in authority.pending_closes and sid not in authority.orphan_closes:
-            arm_orphan_close(authority, sid, 'startup_orphan_reap', delays[sid])
+    for sid, delay in delays.items():
+        live = authority.sessions.get(sid)
+        if live is not None and live.viewer_revision != viewers.get(sid, 0):
+            continue
+        if sid not in authority.pending_closes and sid not in authority.orphan_closes:
+            arm_orphan_close(authority, sid, 'startup_orphan_reap', delay, lazy=True)
 
 
 def _publish(authority, bundle, before, adapter, previous_closes, viewers, schedule):
@@ -124,20 +129,28 @@ def _publish(authority, bundle, before, adapter, previous_closes, viewers, sched
     return True
 
 
+def _recheck(authority, prepared, closes, pending):
+    store = authority_persistence(authority)
+    current_closes = {sid: record for sid, record in closes.items()
+                      if store.runtime.viewer_close(sid) == record}
+    prepared = {sid: (item, proof) for sid, (item, proof) in prepared.items()
+                if (sid in pending or sid in current_closes)
+                and store.bindings.route_target(sid) == (item[2], item[3].session_id)}
+    return prepared, current_closes
+
+
 async def _prepare_operation(authority, schedule, initial):
-    from gateway.session_local_adoption import adopt_before_restore, adopt_local_compressions
-    # This whole operation is tracked (or joined before an unpublished build can unwind).
-    # Compression adoption retains the expected-receipt and owner-epoch fences.
-    await adopt_local_compressions(authority, tracked=not initial)
+    from gateway.session_local_adoption import adopt_before_restore
     from gateway.session_viewer_close import forget_finished_closes
     await asyncio.to_thread(forget_finished_closes, authority)
     failed = set()
     while not _stopping(authority):
-        bundle = await asyncio.to_thread(_prepare, authority, schedule)
-        retry = set(bundle[4]) - failed
-        if not retry:
-            return bundle
-        for sid in retry:
+        prepared, pending, closes, delays, retry = await asyncio.to_thread(_prepare, authority, schedule)
+        remaining = set(retry) - failed
+        if not remaining:
+            prepared, closes = await asyncio.to_thread(_recheck, authority, prepared, closes, pending)
+            return prepared, pending, closes, delays, retry
+        for sid in remaining:
             if not await adopt_before_restore(authority, sid, tracked=not initial):
                 failed.add(sid)
     return {}, {}, {}, {}, []

@@ -6,6 +6,7 @@ import json
 import time
 import uuid
 
+from persistence.sqlite._policy_index import POLICY_PREFIX
 from persistence.authority.bindings import local_session_id
 from persistence.core.errors import AuthorityRefusal
 from session_rules.route_entries import Platform, SessionEntry, SessionSource, _now, build_session_key
@@ -98,7 +99,6 @@ def _child_policy(policy, child, prepared):
 
 
 def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
-    from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import validate_local_lineage
     row = conn.execute('SELECT value FROM state_meta WHERE key=?',
                        (POLICY_PREFIX + session_id,)).fetchone()
@@ -153,7 +153,6 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
 
 
 def reset_in_transaction(holder, conn, session_id, payload):
-    from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import advance_local_target, validate_local_lineage
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                          (POLICY_PREFIX + session_id,)).fetchone()

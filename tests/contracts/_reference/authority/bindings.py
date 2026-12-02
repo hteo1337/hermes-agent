@@ -227,14 +227,23 @@ def history_row(row: Mapping[str, Any], owner: Optional[OwnerRule]) -> bool:
     return row.get("source") == "import" or legacy_history_row(legacy_row(row), owner)
 
 
-def _policy_target(stored: Any) -> Any:
-    """The stored receipt's ``entry['session_id']``, None when it does not decode to an object holding an object ``entry``."""
+def _policy_receipt(stored: Any) -> dict:
     try:
         value = decode(stored)
     except (TypeError, ValueError):
-        return None
-    entry = value.get("entry") if isinstance(value, dict) else None
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _policy_target(stored: Any) -> Any:
+    """The stored receipt's physical target, if it names one."""
+    entry = _policy_receipt(stored).get("entry")
     return entry.get("session_id") if isinstance(entry, dict) else None
+
+
+def _policy_source(stored: Any) -> Any:
+    policy = _policy_receipt(stored).get("policy")
+    return policy.get("source") if isinstance(policy, dict) else None
 
 
 class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
@@ -325,8 +334,13 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             raise AuthorityRefusal("storage_unavailable")
         return _to_binding(stored)
 
-    def local_session_ids(self) -> list[SessionId]:
-        return [SessionId(key[len(RECEIPT_PREFIX):]) for key in self._committed()[0] if isinstance(key, str) and key.startswith(RECEIPT_PREFIX)]
+    def local_session_ids(self, *, source: str | None = None) -> list[SessionId]:
+        meta, _ = self._committed()
+        ids = [SessionId(key[len(RECEIPT_PREFIX):]) for key in meta
+               if isinstance(key, str) and key.startswith(RECEIPT_PREFIX)]
+        if source is None:
+            return ids
+        return [sid for sid in ids if _policy_source(meta[RECEIPT_PREFIX + sid]) == source]
 
     def list_lineages(self) -> list[LocalLineage]:
         found: list[LocalLineage] = []
@@ -380,22 +394,38 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         start = SessionId(target or session_id)
         return (SessionId(owner) if target else None), self._backend.lineage.tip(start)
 
-    def boot_session_ids(self) -> list[SessionId]:
-        from .mutation_commands import VIEWER_CLOSE_PREFIX
-
+    def boot_open_sessions(self) -> dict[SessionId, float | None]:
         meta, sessions = self._committed()
-        admissions = self._state().snapshot["admissions"].values()
-        kept: list[SessionId] = []
-        for key, raw in meta.items():
-            if not (isinstance(key, str) and key.startswith(RECEIPT_PREFIX)):
+        opened: dict[SessionId, float | None] = {}
+        for sid in self.local_session_ids():
+            receipt = meta[RECEIPT_PREFIX + sid]
+            target = _policy_target(receipt)
+            if not isinstance(target, str) or target not in sessions or _policy_source(receipt) == "acp":
                 continue
-            owner, target = key[len(RECEIPT_PREFIX):], _policy_target(raw)
-            row = sessions.get(target) if isinstance(target, str) else None
-            if (row is None or row["ended_at"] is None or row["end_reason"] == "compression"
-                    or any(a["target_session_id"] == owner and a["status"] in ("queued", "started", "unknown") for a in admissions)
-                    or VIEWER_CLOSE_PREFIX + owner in meta):
-                kept.append(SessionId(owner))
-        return kept
+            if sessions[target].get("end_reason") == "compression":
+                try:
+                    target = self.restorable(_to_binding(receipt)).current_target
+                except AuthorityRefusal:
+                    continue
+            if sessions[target]["ended_at"] is None:
+                opened[sid] = self._backend.sessions.last_active(SessionId(target))
+        return opened
+
+    def boot_pending_sessions(self) -> dict[SessionId, bool]:
+        bound = set(self.local_session_ids())
+        pending: dict[SessionId, bool] = {}
+        for admission in self._state().snapshot["admissions"].values():
+            sid = SessionId(admission["target_session_id"])
+            status = admission["status"]
+            if sid in bound and status in ("queued", "started", "unknown"):
+                pending[sid] = pending.get(sid, False) or status == "unknown"
+        return pending
+
+    def route_target(self, session_id: SessionId) -> tuple[str | None, str | None]:
+        saved = self._committed()[0].get(RECEIPT_PREFIX + session_id)
+        route = _policy_receipt(saved).get("route")
+        target = _policy_target(saved)
+        return (route if isinstance(route, str) else None, target if isinstance(target, str) else None)
 
     def compression_adoptable(self, receipt: SessionBinding) -> bool:
         from .bindings_lineage import adoptable_compression

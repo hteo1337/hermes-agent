@@ -2,13 +2,13 @@
 
 import json
 
+from persistence.sqlite._policy_index import POLICY_PREFIX
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 
 
 def runtime_lineage(conn, session_id):
     from ..authority._local import local_physical_target
-    from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.compression import _CHAIN_CAP
     from ..conversation._store.sessions import _expand_compression_lineage_ids
     targets = {session_id, local_physical_target(conn, session_id)}

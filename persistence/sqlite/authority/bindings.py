@@ -97,9 +97,9 @@ class SQLiteSessionBindingRepository:
         with refused():
             return _local.binding_record(_local.local_receipt(self._store.holder(), session_id))
 
-    def local_session_ids(self) -> list[SessionId]:
+    def local_session_ids(self, *, source: str | None = None) -> list[SessionId]:
         with refused():
-            return [SessionId(sid) for sid in _local.local_session_ids(self._store.holder())]
+            return [SessionId(sid) for sid in _local.local_session_ids(self._store.holder(), source=source)]
 
     def list_lineages(self) -> list[LocalLineage]:
         with refused():
@@ -170,9 +170,18 @@ class SQLiteSessionBindingRepository:
             owner, head = _local.handoff_head(self._store.holder(), session_id)
         return (None if owner is None else SessionId(owner)), SessionId(head)
 
-    def boot_session_ids(self) -> list[SessionId]:
+    def boot_open_sessions(self) -> dict[SessionId, float | None]:
         with refused():
-            return [SessionId(sid) for sid in _local.local_receipt_ids(self._store.holder())]
+            return {SessionId(sid): last_active for sid, last_active in _local.boot_open_sessions(self._store.holder()).items()}
+
+
+    def boot_pending_sessions(self) -> dict[SessionId, bool]:
+        with refused():
+            return {SessionId(sid): unknown for sid, unknown in _local.boot_pending_sessions(self._store.holder()).items()}
+
+    def route_target(self, session_id: SessionId) -> tuple[str | None, str | None]:
+        with refused():
+            return _local.route_target(self._store.holder(), session_id)
 
 
 register_repository("bindings", SQLiteSessionBindingRepository, {"receipted_writes": True})

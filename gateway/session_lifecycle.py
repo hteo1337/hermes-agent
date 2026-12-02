@@ -150,10 +150,8 @@ class SessionLifecycleMixin:
             return None
         from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
         try:
-            receipt = store.bindings.receipt(str(origin.chat_id))
-            if receipt.route != entry.session_key:
-                return None
-            return str(receipt.entry["session_id"]) or None
+            route, target = store.bindings.route_target(str(origin.chat_id))
+            return target if route == entry.session_key and target else None
         except (AuthorityRefusal, *STORE_FAILURES, KeyError, TypeError, AttributeError):
             return None
 

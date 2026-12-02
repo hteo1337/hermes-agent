@@ -4,7 +4,7 @@
 import json
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.canonical import canonical_json as _json
-from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+from persistence.sqlite._policy_index import POLICY_PREFIX
 import itertools
 
 

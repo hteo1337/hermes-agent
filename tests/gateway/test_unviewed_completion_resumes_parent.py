@@ -153,7 +153,7 @@ async def test_successes_do_not_spend_the_failure_wake_budget(tmp_path, monkeypa
 async def test_close_pending_across_a_restart_still_decides(tmp_path, monkeypatch, reason, resumes):
     """The user exits while the result is queued (the close waits for the idle FIFO), then the gateway
     restarts: recovery re-arms the stored close, but the in-memory dispatch refusal is gone."""
-    from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
     from gateway.session_viewer_close import _PendingClose, _store_and_settle
     runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
     target = _target(runner, authority, ref)
@@ -165,7 +165,7 @@ async def test_close_pending_across_a_restart_still_decides(tmp_path, monkeypatc
     delegation._reset_for_tests()  # the next process starts with no refusals
     runner, restarted = await _restart(tmp_path, monkeypatch, authority)
     try:
-        recover_local_sessions(restarted, schedule=True)
+        await recover_local_sessions_async(restarted, schedule=True)
         seen = _turns(runner, restarted, target, 'proc_pending_close')
         await restarted._drain(ref)
         assert len(seen) == int(resumes) and len(_notes(restarted, target, 'proc_pending_close')) == 1 - int(resumes)

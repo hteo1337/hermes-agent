@@ -2,6 +2,7 @@
 target, the delete target walk and its footprint, the row probes and continuation clauses they use, and the
 gateway's history-mount check."""
 
+from persistence.sqlite._policy_index import POLICY_PREFIX
 from persistence.core.errors import AuthorityRefusal
 
 from .._schema_ddl import _non_continuation_child_sql
@@ -80,7 +81,6 @@ def delete_targets(conn, session_id, rule=None):
     from ..conversation._store.sessions import _collect_delegate_child_ids
     import json
     from ..conversation._store.compression import _CHAIN_CAP
-    from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import validate_local_lineage
     from ..conversation._store.local import local_lineage_owner
     targets = {session_id}

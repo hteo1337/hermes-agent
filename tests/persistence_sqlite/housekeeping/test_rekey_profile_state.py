@@ -11,7 +11,8 @@ import time
 
 import pytest
 
-from persistence.sqlite.conversation._store.local import API_BINDING_PREFIX, POLICY_PREFIX
+from persistence.sqlite._policy_index import POLICY_PREFIX
+from persistence.sqlite.conversation._store.local import API_BINDING_PREFIX
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.gateway._delivery_ledger import _ensure_obligations_table
 

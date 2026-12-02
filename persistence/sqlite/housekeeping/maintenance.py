@@ -247,7 +247,6 @@ class SQLiteSessionMaintenance(SessionPortability):
             # archive-only escape hatch must never reach the delete path.
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
         where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
-        removed_ids: list[str] = []
         def _do(conn):
             cursor = conn.execute(f"SELECT s.id FROM sessions s WHERE {where}", where_params)
             session_ids = {row["id"] for row in cursor.fetchall()}
@@ -256,20 +255,19 @@ class SQLiteSessionMaintenance(SessionPortability):
             session_ids = retire_prunable(conn, sorted(session_ids), media_root=media_root)
             prune_retired_tombstones(conn)  # every prune pass also reclaims expired deletion tombstones
             if not session_ids:
-                return 0
+                return []
             # Batched: a cron-heavy store prunes tens of thousands of ids in one call.
             for chunk in _id_chunks(session_ids):
                 ph = _placeholders(chunk)
                 conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
                 conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
                 conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
-                removed_ids.extend(chunk)
             _delete_unreferenced_system_prompts(conn)
-            return len(session_ids)
+            return session_ids
         with translated():
             holder = self._store.holder()
-            count = holder._execute_write(_do)
-        return PruneResult(count=count, deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
+            removed_ids = holder._execute_write(_do)
+        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - 86400

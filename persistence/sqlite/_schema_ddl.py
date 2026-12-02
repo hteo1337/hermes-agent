@@ -6,6 +6,7 @@ import sqlite3
 from typing import Sequence
 
 from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
+from persistence.sqlite._policy_index import POLICY_INDEX_SQL
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
 
 # Pre-split logger identity so log filtering/capture is unchanged.
@@ -320,6 +321,7 @@ CREATE TABLE IF NOT EXISTS state_meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+""" + POLICY_INDEX_SQL + """
 
 CREATE TABLE IF NOT EXISTS gateway_routing (
     scope TEXT NOT NULL DEFAULT '',
