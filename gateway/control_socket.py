@@ -228,6 +228,12 @@ class GatewayControlServer:
         self._handlers: dict[str, Callable[..., dict[str, Any]]] = {
             "identify": build_identify_payload, "status": build_status_payload, **(verb_handlers or {})}
 
+    def set_verb_handlers(self, handlers: dict[str, Callable[..., dict[str, Any]]]) -> None:
+        self._handlers = {**self._handlers, **handlers}
+
+    def identify(self) -> dict[str, Any]:
+        return self._handlers["identify"]()
+
     async def start(self) -> bool:
         """Bind and start serving. Returns True on success, False otherwise."""
         if self._request_dispatch is None:
@@ -240,6 +246,9 @@ class GatewayControlServer:
             # an update swapped in before the first client asked.
             await self._request_dispatch.run_control(build_identify_payload)
             return await (self._start_windows() if _IS_WINDOWS else self._start_posix())
+        except asyncio.CancelledError:
+            await self.stop()
+            raise
         except Exception as exc:
             await self.stop()
             logger.warning("Gateway control socket failed to start: %s", exc)

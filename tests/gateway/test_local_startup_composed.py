@@ -17,14 +17,11 @@ def _observe(monkeypatch, records):
     from gateway.session_local import LocalSessionAdapter
     from hermes_constants import get_hermes_home
     targets = [
-        ('gateway.session_local_adoption', '_due'),
-        ('gateway.session_local_recovery', 'local_receipt_ids'),
         ('gateway.session_local_startup', '_prepare'),
 
         ('gateway.session_viewer_close', 'persisted_closes'),
         ('gateway.session_viewer_close', 'orphan_close_grace'),
-        ('gateway.session_viewer_close', 'orphan_candidate'),
-        ('gateway.session_viewer_close', '_idle_s'),
+        ('gateway.session_viewer_close', 'startup_orphan_delays'),
         ('gateway.session_local_recovery', 'publish_local_session'),
         ('gateway.session_viewer_close', '_call_later'),
     ]
@@ -114,7 +111,8 @@ async def test_two_home_restart_and_hot_reserve_keep_recovery_contract(tmp_path,
         for name, home in homes:
             authority, ids = runner.session_authorities.for_home(home), saved[name]
             assert ids['ended'] not in authority.sessions
-            assert set(ids['orphans']) <= authority.sessions.keys()
+            assert not (set(ids['orphans']) & authority.sessions.keys())
+            assert ids['compressed'] not in authority.sessions
             assert authority.persistence.bindings.receipt(ids['compressed']).current_target == ids['child']
             assert authority.persistence.admissions.get(admission_id=ids['unknown_admission']).status == 'unknown'
         await recover_gateway_native_sessions(runner)
@@ -160,8 +158,7 @@ async def test_two_home_restart_and_hot_reserve_keep_recovery_contract(tmp_path,
         assert saved['beta']['unknown'] in replacement.sessions
         assert replacement.sessions[saved['beta']['unknown']].task is None
         assert sorted(text for _, _, text in executed) == ['queued', 'queued']
-        reads = {'_due', 'local_receipt_ids', '_prepare', 'persisted_closes',
-                 'orphan_close_grace', 'orphan_candidate', '_idle_s'}
+        reads = {'_prepare', 'persisted_closes', 'orphan_close_grace', 'startup_orphan_delays'}
         # Publication also happens for lazy resume on-loop; the recovery-only reads never do.
         assert reads <= {name for name, _, _ in records}
         assert all(thread != owner_thread for name, thread, _ in records if name in reads)

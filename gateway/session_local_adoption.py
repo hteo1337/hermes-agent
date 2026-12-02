@@ -69,13 +69,6 @@ async def adopt_before_restore(authority, sid, *, tracked=True):
     return True
 
 
-async def adopt_local_compressions(authority, *, tracked=False):
-    """Boot and hot-profile recovery: every receipt's due catch-up, before ``recover_local_sessions``."""
-    from gateway.session_local_recovery import local_receipt_ids
-    for sid in await asyncio.to_thread(local_receipt_ids, authority):
-        await adopt_before_restore(authority, sid, tracked=tracked)
-
-
 def schedule_adoption(authority, sid, receipt):
     """A sync restore on the owner loop found *receipt*'s catch-up due: commit it in a tracked worker,
     then publish the session on the loop. One worker per session at a time."""

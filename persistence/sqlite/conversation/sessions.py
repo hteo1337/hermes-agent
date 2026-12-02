@@ -34,7 +34,7 @@ from ._store import stored_reads
 from ._store.compression import _compression_tip_on, reopen_if_explicitly_closed
 from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
-from ._store.local import POLICY_PREFIX
+from .._policy_index import POLICY_PREFIX
 from ._store.local_migration import LEGACY_PREFIX
 from ._store.model_config import session_ids_with_model_config_key, update_conversation_model_config_value
 from ._store.portability import (

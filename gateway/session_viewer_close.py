@@ -8,7 +8,7 @@ last viewer is where the owner runs them. A close that lands while a turn is sti
 is remembered and completed when the FIFO goes idle, so exiting mid-turn still ends the row.
 The pending close is also kept in the store (one record per session): a gateway stop or
 restart before the FIFO goes idle would otherwise drop it, and nothing else ends a local row. Boot
-recovery re-arms it (``rearm_persisted_closes``), so the restarted owner's first idle point ends it.
+startup recovery re-arms it, so the restarted owner's first idle point ends it.
 Each stored close carries its own operation id, and every delete is compare-and-delete on that exact
 record under the owner-epoch fence: a cancelled older close, a reattach or a stale owner can only
 remove the record it saw, never a newer close stored since.
@@ -46,17 +46,18 @@ _RESET_REASONS = frozenset({'new_session', 'tui_close'})
 # Ends nobody asked for (#143547 LC-35/LC-37): the last viewer vanished without closing (a killed
 # terminal, a dropped socket), or the previous gateway stopped under it. Both stay resumable.
 ORPHAN_REASONS = frozenset({'ws_orphan_reap', 'startup_orphan_reap'})
-# The legacy startup sweep's session TTL (tui_gateway ``_SESSION_TTL_S``): see arm_startup_orphan_closes.
+# The legacy startup sweep's session TTL (tui_gateway ``_SESSION_TTL_S``): see startup_orphan_delays.
 STARTUP_IDLE_S = 6 * 3600.0
 
 
 class _PendingClose:
     """One viewer close; identity, not the reason, tells a settler its close is still the pending one.
     ``record`` is its ``state_meta`` value: a unique operation id plus the reason."""
-    __slots__ = ('reason', 'record')
+    __slots__ = ('reason', 'record', 'recovered')
 
-    def __init__(self, reason, record=None):
+    def __init__(self, reason, record=None, *, recovered=False):
         self.reason = reason
+        self.recovered = recovered
         self.record = record or json.dumps({'op': uuid.uuid4().hex, 'reason': reason}, sort_keys=True)
 
     @classmethod
@@ -65,7 +66,7 @@ class _PendingClose:
             reason = json.loads(record)['reason']
         except (ValueError, TypeError, KeyError):
             reason = record  # a bare-reason record from before operation ids
-        return cls(reason, record)
+        return cls(reason, record, recovered=True)
 
 
 async def close_viewer_session(authority, session_id, reason):
@@ -132,24 +133,6 @@ def persisted_closes(authority):
     return dict(authority_persistence(authority).runtime.viewer_closes())
 
 
-def rearm_persisted_closes(authority):
-    """Boot/serve recovery, after the local sessions are restored: every stored close whose session
-    is mounted with no viewer goes back to ``pending_closes``. The caller schedules the drain, whose
-    idle point (after any queued turn; never past an ``unknown`` one) completes it. Returns the ids."""
-    stored = persisted_closes(authority)
-    armed = []
-    for session_id, record in stored.items():
-        live = authority.sessions.get(session_id)
-        if live is None or is_history_mount(live):
-            continue  # not restored (paused, retired): left stored for a later recovery
-        if live.subscribers:
-            forget_persisted_close(authority, session_id, record)
-            continue
-        authority.pending_closes.setdefault(session_id, _PendingClose.from_record(record))
-        armed.append(session_id)
-    return armed
-
-
 def _seconds(raw, default):
     with contextlib.suppress(ValueError, TypeError):
         return max(0.0, float(raw))
@@ -202,12 +185,16 @@ def _stopping(authority):
     return authority.retiring or authority.retired or authority.runner._draining
 
 
-def arm_orphan_close(authority, session_id, reason, grace):
+def arm_orphan_close(authority, session_id, reason, grace, *, lazy=False):
     """*session_id* has no viewer and nobody closed it: unless one attaches within *grace* seconds,
     close it as a viewer would, without stopping its turn or its async delegations (#106742). A
-    stopping owner arms nothing; the next boot does (``recover_local_sessions``)."""
+    stopping owner arms nothing; the next boot does (``recover_local_sessions_async``)."""
     live = authority.sessions.get(session_id)
-    if not grace or live is None or live.subscribers or is_history_mount(live) or _stopping(authority):
+    if not grace or _stopping(authority):
+        return
+    if live is not None and live.subscribers:
+        return
+    if not lazy and (live is None or is_history_mount(live)):
         return
     cancel_orphan_close(authority, session_id)
     authority.orphan_closes[session_id] = _call_later(
@@ -221,27 +208,15 @@ async def arm_detached_orphan_close(authority, session_id):
     arm_orphan_close(authority, session_id, 'ws_orphan_reap', await asyncio.to_thread(grace))
 
 
-def _idle_s(authority, session_id):
-    last = authority_persistence(authority).sessions.last_active(_physical_target(authority, session_id))
-    return time.time() - last if last else 0.0
-
-
-def arm_startup_orphan_closes(authority, session_ids):
-    """Boot, after the stored closes are re-armed: the previous owner stopped under these sessions
-    (idle, or with input it left queued), so no viewer is left to close them (#143547 LC-37). One
-    that reattaches keeps it open; a fired close still waits for the queued input to settle.
-    An idle classic CLI only redials on its next call, so a session idle less than the legacy
-    sweep's TTL waits out the rest of it, as that sweep did, before its grace starts to count."""
-    for session_id, delay in startup_orphan_delays(authority, session_ids).items():
-        if session_id not in authority.pending_closes:
-            arm_orphan_close(authority, session_id, 'startup_orphan_reap', delay)
-
-
-def startup_orphan_delays(authority, session_ids):
-    """Blocking config/candidate/idle reads, without touching any live timer or session."""
+def startup_orphan_delays(authority, excluded):
+    """Apply the legacy idle TTL and configured grace without restoring any receipts."""
     grace = orphan_close_grace(authority, startup=True)
-    return {sid: max(grace, STARTUP_IDLE_S - _idle_s(authority, sid))
-            for sid in session_ids if grace and orphan_candidate(authority, sid)}
+    if not grace:
+        return {}
+    now = time.time()
+    opened = authority_persistence(authority).bindings.boot_open_sessions()
+    return {sid: max(grace, STARTUP_IDLE_S - (now - last if last else 0))
+            for sid, last in opened.items() if sid not in excluded}
 
 
 def cancel_orphan_close(authority, session_id):
@@ -251,15 +226,41 @@ def cancel_orphan_close(authority, session_id):
 
 
 def _fire_orphan_close(authority, session_id, reason):
-    authority.orphan_closes.pop(session_id, None)
-    live = authority.sessions.get(session_id)
-    if live is None or live.subscribers or session_id in authority.pending_closes or _stopping(authority):
+    handle = authority.orphan_closes.get(session_id)
+    if handle is None or _stopping(authority):
         return
-    # The persisted pending close a viewer's own close uses: it completes once the turn settles, and
-    # survives a restart. Never ``close_viewer_session``: that would interrupt the delegations.
-    authority.pending_closes[session_id] = close = _PendingClose(reason)
     from gateway.session_runtime_workers import track_mutation
-    track_mutation(authority, _store_and_settle(authority, session_id, live, close))
+    track_mutation(authority, _settle_orphan_close(authority, session_id, reason, handle))
+
+
+async def _settle_orphan_close(authority, session_id, reason, handle):
+    from gateway.session_authorities import async_owner_scope
+    from gateway.session_local_adoption import adopt_before_restore
+    from gateway.session_local_recovery import restore_local_session
+
+    async with async_owner_scope(authority):
+        try:
+            if authority.orphan_closes.get(session_id) is not handle or _stopping(authority):
+                return
+            if not await asyncio.to_thread(orphan_candidate, authority, session_id):
+                return
+            if not await adopt_before_restore(authority, session_id):
+                return
+            if authority.orphan_closes.get(session_id) is not handle or _stopping(authority):
+                return
+            if session_id in authority.pending_closes:
+                return
+            restore_local_session(authority, session_id)
+            live = authority.sessions[session_id]
+            if live.subscribers:
+                return
+            authority.pending_closes[session_id] = close = _PendingClose(reason)
+            await _store_and_settle(authority, session_id, live, close)
+        except AuthorityRefusal:
+            logger.debug('Orphan close refused for %s', session_id, exc_info=True)
+        finally:
+            if authority.orphan_closes.get(session_id) is handle:
+                authority.orphan_closes.pop(session_id, None)
 
 
 async def settle_viewer_close(authority, session_id):
@@ -271,6 +272,13 @@ async def settle_viewer_close(authority, session_id):
     if close is None or live is None or live.subscribers:
         authority.pending_closes.pop(session_id, None)
         return
+    if close.recovered:
+        record = await asyncio.to_thread(authority_persistence(authority).runtime.viewer_close, session_id)
+        if not _still_pending(authority, session_id, live, close):
+            return
+        if record != close.record:
+            authority.pending_closes.pop(session_id)
+            return
     if not await _resolve_abandoned_unknown(authority, session_id, live, close):
         return  # left paused (a viewer came back, or the resolution was refused)
     target = _physical_target(authority, session_id)

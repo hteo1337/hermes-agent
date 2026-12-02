@@ -27,8 +27,12 @@ class SessionArtifacts:
     transcript_dir: Path
 
     def paths_for(self, session_id: SessionId) -> tuple[Path, ...]:
-        """Existing request dumps plus the three transcript and snapshot paths whether or not they exist."""
+        """Literal artifact paths for a safe ID, including any existing request dumps."""
         sid = str(session_id)
+        name = sid.casefold()  # Case-insensitive filesystems can alias reserved artifact names.
+        if (not name or name in {".", "..", "sessions"}
+                or name.startswith(("session_", "request_dump_")) or any(c in name for c in "/\\:\x00")):
+            return ()
         targets = [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES]
         targets.append(self.transcript_dir / f"session_{sid}.json")
         try:

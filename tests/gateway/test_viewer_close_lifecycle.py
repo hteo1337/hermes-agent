@@ -322,7 +322,7 @@ async def _restarted_owner(tmp_path, monkeypatch, db):
 async def test_a_close_pending_at_gateway_stop_completes_after_restart(tmp_path, monkeypatch):
     """#134889 LC-6b, independent review P2-4: Ctrl+D mid-turn, then the gateway stops before the
     turn's idle point. The deferred close lived only in memory, so the row stayed open forever."""
-    from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
 
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
     viewer, subscription = await _open(db, authority, tmp_path)
@@ -334,7 +334,7 @@ async def test_a_close_pending_at_gateway_stop_completes_after_restart(tmp_path,
     db.admissions.cancel(epoch=authority.epoch, admission_id=row.admission_id)
 
     db2, restarted, calls2 = await _restarted_owner(tmp_path, monkeypatch, db)
-    recover_local_sessions(restarted, schedule=True)
+    await recover_local_sessions_async(restarted, schedule=True)
     await async_wait_until(lambda: len(calls2) == 2, timeout=10)
     assert session_row(db2, 'chat')['end_reason'] == 'cli_close'
     assert [name for name, _ in calls2] == ['commit', 'finalize']
@@ -343,7 +343,7 @@ async def test_a_close_pending_at_gateway_stop_completes_after_restart(tmp_path,
 
 @pytest.mark.asyncio
 async def test_a_viewer_reattaching_cancels_the_persisted_close(tmp_path, monkeypatch):
-    from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
 
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
     viewer, subscription = await _open(db, authority, tmp_path)
@@ -359,8 +359,8 @@ async def test_a_viewer_reattaching_cancels_the_persisted_close(tmp_path, monkey
     # And after a restart (the turn settled meanwhile) nothing re-arms it.
     db.admissions.cancel(epoch=authority.epoch, admission_id=row.admission_id)
     db2, restarted, calls2 = await _restarted_owner(tmp_path, monkeypatch, db)
-    recover_local_sessions(restarted, schedule=True)
-    assert restarted.sessions['chat'].task is None  # no queued turn and no close: no drain at all
+    await recover_local_sessions_async(restarted, schedule=True)
+    assert 'chat' not in restarted.sessions  # no queued turn and no close: no drain at all
     assert restarted.pending_closes == {} and calls2 == []
     assert session_row(db2, 'chat')['ended_at'] is None
 
@@ -385,7 +385,7 @@ async def test_a_cancelled_older_close_keeps_the_newer_close_durable(tmp_path, m
     """#134889 LC-6b, independent review round 2: close A commits, a viewer reattaches (cancelling A)
     and closes again as B; A's late continuation deleted B's stored close by key, so a restart
     before the idle point left the row open for good."""
-    from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
 
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
     viewer, subscription = await _open(db, authority, tmp_path)
@@ -411,7 +411,7 @@ async def test_a_cancelled_older_close_keeps_the_newer_close_durable(tmp_path, m
     # The old owner's memory is gone; the next authority recovers B and ends the row.
     db.admissions.cancel(epoch=authority.epoch, admission_id=row.admission_id)
     db2, restarted, calls2 = await _restarted_owner(tmp_path, monkeypatch, db)
-    recover_local_sessions(restarted, schedule=True)
+    await recover_local_sessions_async(restarted, schedule=True)
     await async_wait_until(lambda: len(calls2) == 2, timeout=10)
     assert session_row(db2, 'chat')['end_reason'] == 'close_b'
     assert session_row(db2, 'chat')['ended_at'] is not None
@@ -441,7 +441,7 @@ async def test_the_newer_close_settles_and_the_older_one_leaves_no_trace(tmp_pat
 
 @pytest.mark.asyncio
 async def test_a_reattach_during_the_close_write_cancels_it_durably(tmp_path, monkeypatch):
-    from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
 
     db, authority, calls = await _owner(tmp_path, monkeypatch)
     viewer, subscription = await _open(db, authority, tmp_path)
@@ -458,7 +458,7 @@ async def test_a_reattach_during_the_close_write_cancels_it_durably(tmp_path, mo
 
     db.admissions.cancel(epoch=authority.epoch, admission_id=row.admission_id)
     db2, restarted, calls2 = await _restarted_owner(tmp_path, monkeypatch, db)
-    recover_local_sessions(restarted, schedule=True)
+    await recover_local_sessions_async(restarted, schedule=True)
     assert restarted.pending_closes == {} and calls2 == []
     assert session_row(db2, 'chat')['ended_at'] is None
 
@@ -504,10 +504,10 @@ async def test_a_close_stored_before_a_hard_kill_ends_the_row_past_the_unknown_t
     ``unknown``, the drain pauses on ``unknown_execution`` before the idle point, and the stored close
     never applied: the row stayed open forever. Nobody is left to Discard the turn (the viewer closed
     the session), so the owner resolves it as interrupted (never replayed) and the close completes."""
-    from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
 
     db2, restarted, calls2, row = await _hard_killed_mid_turn(tmp_path, monkeypatch)
-    recover_local_sessions(restarted, schedule=True)
+    await recover_local_sessions_async(restarted, schedule=True)
     await async_wait_until(lambda: len(calls2) == 2, timeout=10)
     assert session_row(db2, 'chat')['end_reason'] == 'cli_close'
     assert session_row(db2, 'chat')['ended_at'] is not None
@@ -520,13 +520,14 @@ async def test_a_close_stored_before_a_hard_kill_ends_the_row_past_the_unknown_t
 async def test_a_viewer_back_before_the_unknown_is_resolved_keeps_the_turn_for_its_own_discard(tmp_path, monkeypatch):
     """The owner only resolves an unknown turn for a close nobody cancelled: a viewer that attached
     after the restart cancels the close and decides about the turn itself (Discard)."""
-    from gateway.session_viewer_close import rearm_persisted_closes
+    from gateway.session_local_startup import recover_local_sessions_async
 
     db2, restarted, calls2, row = await _hard_killed_mid_turn(tmp_path, monkeypatch)
     from gateway.session_local_recovery import restore_local_session
     restore_local_session(restarted, 'chat')
     await _call(_viewer(restarted, tmp_path), 'session.resume', session_id='chat')
-    assert rearm_persisted_closes(restarted) == [] and restarted.pending_closes == {}
+    await recover_local_sessions_async(restarted, schedule=True)
+    assert restarted.pending_closes == {}
     from gateway.session_contract import SessionRef
     restarted._schedule(SessionRef(restarted.profile_id, 'chat'))
     await asyncio.wait_for(restarted.sessions['chat'].task, 10)  # the drain pauses on the unknown turn

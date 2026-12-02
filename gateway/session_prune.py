@@ -6,6 +6,7 @@ uses (busy sessions and the logical owner of a retained reset child are skipped)
 the store under a live gateway would be a second writer, so it never does.
 """
 import asyncio
+import logging
 from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
@@ -67,16 +68,23 @@ async def _apply(authority, filters, never_active):
         criteria = PruneCriteria(**{key: value for key, value in filters.items() if key not in bounds})
         outcome = store.maintenance.prune_sessions(
             **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=media_root)
-        after_sessions_removed(store, store.scope.profile_dir, outcome.deleted_ids, reason='prune',
-                               sessions_dir=sessions_dir)
         return outcome
 
     if filters is None:
         outcome = await asyncio.to_thread(prune_never_active)
-        result = {'deleted': outcome.sessions_deleted, 'routing_deleted': outcome.routing_entries_deleted,
-                  'skipped': outcome.sessions_skipped}
-    else:
-        outcome = await asyncio.to_thread(prune_sessions)
-        result = {'deleted': outcome.count}
+        retire_live_sessions(authority, list(outcome.deleted_ids))
+        return {'deleted': outcome.sessions_deleted, 'routing_deleted': outcome.routing_entries_deleted,
+                'skipped': outcome.sessions_skipped}
+
+    outcome = await asyncio.to_thread(prune_sessions)
+    try:
+        await asyncio.to_thread(after_sessions_removed, store, store.scope.profile_dir, outcome.deleted_ids,
+                                reason='prune', sessions_dir=sessions_dir)
+    except BaseException:
+        try:
+            retire_live_sessions(authority, list(outcome.deleted_ids))
+        except Exception:
+            logging.getLogger(__name__).exception('Failed to retire committed prune sessions')
+        raise
     retire_live_sessions(authority, list(outcome.deleted_ids))
-    return result
+    return {'deleted': outcome.count}

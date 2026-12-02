@@ -72,7 +72,7 @@ async def test_secondary_receipt_restores_without_losing_its_owner(tmp_path, mon
             assert _receipt(restored.persistence, ref.session_id) == receipt
             assert second.session_authorities.launch.persistence.sessions.get(ref.session_id) is None
             return
-        assert ref.session_id in restored.sessions, 'owned legacy receipt was paused on cold recovery'
+        assert ref.session_id not in restored.sessions
         with _profile_runtime_scope(home, {}):
             assert restore_local_session(restored, ref.session_id) == ref
         live = restored.sessions[ref.session_id]

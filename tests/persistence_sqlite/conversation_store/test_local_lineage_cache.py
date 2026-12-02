@@ -6,7 +6,8 @@ import sqlite3
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite.conversation._store.local import POLICY_PREFIX, _cached_local_lineage_index
+from persistence.sqlite._policy_index import POLICY_PREFIX
+from persistence.sqlite.conversation._store.local import _cached_local_lineage_index
 from persistence.sqlite.conversation._store.sessions import (
     create_session,
     list_sessions_rich,

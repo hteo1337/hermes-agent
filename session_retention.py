@@ -5,7 +5,6 @@ A delete or prune verb returns the ids it removed; its caller runs ``after_sessi
 
 from __future__ import annotations
 
-import glob
 import logging
 import os
 import time
@@ -15,6 +14,8 @@ from typing import Any, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
 from persistence.core.admin import AdminUnsupported, StoreAdmin
+from persistence.core.artifacts import SessionArtifacts
+from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, PruneCriteria
 
 # caplog tests pin the "hermes_state" logger name.
@@ -59,21 +60,8 @@ def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessi
 
 def remove_session_files(sessions_dir: Optional[Path], session_id: str) -> None:
     """Remove ``<id>.json``/``.jsonl``, the legacy ``session_<id>.json`` snapshot, and gateway ``request_dump_<id>_*.json``; OSError is swallowed so a filesystem hiccup never blocks a store operation. Every historical writer name is swept because a deleted session's snapshot can carry plaintext secrets."""
-    if sessions_dir is None:
-        return
-    targets = [sessions_dir / f"{session_id}{suffix}" for suffix in (".json", ".jsonl")]
-    targets.append(sessions_dir / f"session_{session_id}.json")
-    try:
-        # glob.escape: a session id carrying ``[`` / ``?`` / ``*`` is a PATTERN otherwise, so the
-        # dump sweep either matches nothing or matches another session's files.
-        targets.extend(sessions_dir.glob(f"request_dump_{glob.escape(session_id)}_*.json"))
-    except OSError:
-        pass
-    for p in targets:
-        try:
-            p.unlink(missing_ok=True)
-        except OSError:
-            pass
+    if sessions_dir is not None:
+        SessionArtifacts(sessions_dir).remove_for((SessionId(session_id),))
 
 
 def collect_retired_spillover(store, store_home) -> None:

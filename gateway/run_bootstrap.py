@@ -1,10 +1,16 @@
 """Process startup phases; diagnostics remain in the gateway facade."""
 from __future__ import annotations
 
+import asyncio
+import atexit
+import concurrent.futures
+from contextvars import copy_context
 import logging
+import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from gateway.config import GatewayConfig
@@ -271,130 +277,115 @@ def _start_gateway_claim_pid_file(force: bool = False) -> bool:
     return True
 
 
-async def _start_gateway_start_control_socket(runner):
-    """Start the gateway control socket (identify/status/pause-for-update); None when unavailable."""
-    from gateway.run import (asyncio, logger, os, threading)
-    import atexit
-    import concurrent.futures
-    _control_server = None
-    try:
-        # Started immediately after the PID-file claim: winning that O_EXCL race is the moment this process
-        # becomes the authoritative gateway for its HERMES_HOME, so from here on "does a socket answer?" is
-        # a truthful liveness/identity query for updater and fleet consumers. Returns None on failure and
-        # start_gateway aborts startup: the listener mints every local client's attach ticket, so a
-        # gateway without it can serve no local session. See #92091.
-        from gateway.control_socket import GatewayControlServer, build_identify_payload
-        from gateway.run_profile_reconcile import (
-            migrate_profile_identity_verb, purge_profile_identity_verb,
-            unserve_profile_verb, serve_profile_verb,
-        )
-        from gateway.run_plugin_rewire import reload_plugins_verb
-        from gateway.run_active_work_verb import active_work_verb
-        from gateway.relay.link import relay_link_verb
-        from gateway.drain_control import RESTART_WAIT_REASON
-        descriptor = runner.session_runtime_descriptor
+def _identify_gateway_runtime(runner=None):
+    from gateway.control_socket import build_identify_payload
+    from gateway.drain_control import RESTART_WAIT_REASON
 
-        def _identify_runtime():
-            payload = build_identify_payload()
-            payload.update({key: descriptor[key] for key in (
-                "instance_id", "runtime_protocol", "authority_epoch", "state", "api_origin",
-                "served_profiles", "parked_profiles", "capabilities") if key in descriptor})
-            if getattr(runner, '_draining', False):
-                payload.update(state='draining')
-                # The restart's after-turn wait still owns its turns: clients reach it to answer a
-                # parked approval/clarify (#139041), so the endpoint stays dialable until stop().
-                if descriptor.get('drain_reason') != RESTART_WAIT_REASON:
-                    payload['capabilities'] = []
-            if payload.get('state') == 'draining' and descriptor.get('drain_reason'):
-                payload['drain_reason'] = descriptor['drain_reason']
-            payload["supervisor"] = {"manual": "none", "desktop": "none"}.get(
-                payload.get("supervisor"), payload.get("supervisor", "none"))
-            return payload
-        # pause-for-update: the updater asks us to drain + exit (freeing venv handles) vs. a tree-kill
-        # (same path as SIGUSR1). Handler runs on the socket executor thread, so marshal onto the loop.
-        # pause-for-update (#92091 step 2): the updater asks this gateway to drain in-flight turns and exit
-        # cleanly — releasing every venv file handle — instead of being tree-killed mid-turn. Same drain
-        # path as SIGUSR1/service restarts (request_restart(via_service=True)); the updater (or the service
-        # manager) relaunches after the code swap.
-        _main_loop = asyncio.get_running_loop()
+    descriptor = getattr(runner, "session_runtime_descriptor", None) or {
+        "state": "starting", "runtime_protocol": 1, "served_profiles": [], "capabilities": [],
+    }
+    payload = build_identify_payload()
+    payload.update({key: descriptor[key] for key in (
+        "instance_id", "runtime_protocol", "authority_epoch", "state", "api_origin",
+        "served_profiles", "parked_profiles", "capabilities") if key in descriptor})
+    if getattr(runner, '_draining', False):
+        payload.update(state='draining')
+        # The restart's after-turn wait still owns its turns: clients reach it to answer a
+        # parked approval/clarify (#139041), so the endpoint stays dialable until stop().
+        if descriptor.get('drain_reason') != RESTART_WAIT_REASON:
+            payload['capabilities'] = []
+    if payload.get('state') == 'draining' and descriptor.get('drain_reason'):
+        payload['drain_reason'] = descriptor['drain_reason']
+    payload["supervisor"] = {"manual": "none", "desktop": "none"}.get(
+        payload.get("supervisor"), payload.get("supervisor", "none"))
+    return payload
 
-        def _pause_for_update_handler(params: dict) -> dict:
-            # ``{"force": true}`` (hermes update --force): stop live work now instead of waiting for idle.
-            force = params.get("force") is True
+
+def _bind_gateway_control_runtime(server, runner):
+    """Publish runtime verbs together after the authority set is complete."""
+    from gateway.relay.link import relay_link_verb
+    from gateway.run_active_work_verb import active_work_verb
+    from gateway.run_plugin_rewire import reload_plugins_verb
+    from gateway.run_profile_reconcile import (
+        migrate_profile_identity_verb, purge_profile_identity_verb,
+        unserve_profile_verb, serve_profile_verb,
+    )
+    from gateway.webapp_listener import register_control_verbs
+    from hermes_constants import get_hermes_home
+
+    _main_loop = asyncio.get_running_loop()
+
+    def _pause_for_update_handler(params: dict) -> dict:
+        # ``{"force": true}`` (hermes update --force): stop live work now instead of waiting for idle.
+        force = params.get("force") is True
+        try:
+            from hermes_cli.gateway import _get_restart_drain_timeout
+            _drain = 0.0 if force else float(_get_restart_drain_timeout())
+        except Exception:
+            _drain = 30.0
+        accepted_box: list = []
+        _done = threading.Event()
+
+        def _request() -> None:
             try:
-                from hermes_cli.gateway import _get_restart_drain_timeout
-                _drain = 0.0 if force else float(_get_restart_drain_timeout())
-            except Exception:
-                _drain = 30.0
-            accepted_box: list = []
-            _done = threading.Event()
+                from gateway.restart_when_idle import force_restart, request_service_restart
+                accepted_box.append(force_restart(runner) if force else request_service_restart(runner))
+                accepted_box.append(runner._describe_active_work())
+            finally:
+                _done.set()
 
-            def _request() -> None:
-                try:
-                    from gateway.restart_when_idle import force_restart, request_service_restart
-                    accepted_box.append(force_restart(runner) if force else request_service_restart(runner))
-                    accepted_box.append(runner._describe_active_work())
-                finally:
-                    _done.set()
+        _main_loop.call_soon_threadsafe(_request)
+        _done.wait(timeout=5.0)
+        accepted = bool(accepted_box and accepted_box[0])
+        return {
+            "pausing": accepted, "already_stopping": not accepted,
+            "pid": os.getpid(), "drain_timeout": _drain, "force": force,
+            "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
 
-            _main_loop.call_soon_threadsafe(_request)
-            _done.wait(timeout=5.0)
-            accepted = bool(accepted_box and accepted_box[0])
-            return {
-                "pausing": accepted, "already_stopping": not accepted,
-                "pid": os.getpid(), "drain_timeout": _drain, "force": force,
-                "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
+    def _rescan_profiles_handler() -> dict:
+        """Reconcile profiles on the loop, promoting a single-profile host when a profile is added."""
+        future = asyncio.run_coroutine_threadsafe(
+            runner.reconcile_served_profiles(reason="control-socket"), _main_loop)
+        try:
+            result = future.result(timeout=5.0)
+        except concurrent.futures.TimeoutError:
+            result = {"pending": True, "served_profiles": runner.served_profile_names()}
+        return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
-        def _rescan_profiles_handler() -> dict:
-            """``hermes profile create/delete`` asks the multiplexer to reconcile ``profiles/`` now
-            (the watcher also rescans periodically). Runs on the socket executor: marshal onto the loop
-            and wait briefly so the caller learns whether the profile is served. A gateway standalone
-            only because the host had one profile starts multiplexing in place on this rescan."""
-            future = asyncio.run_coroutine_threadsafe(
-                runner.reconcile_served_profiles(reason="control-socket"), _main_loop)
-            try:
-                # Bounded: a token-less create reconciles in milliseconds; a credential-add whose adapter
-                # connect outlasts this keeps running and the caller sees ``pending`` (not an error).
-                result = future.result(timeout=5.0)
-            except concurrent.futures.TimeoutError:
-                result = {"pending": True, "served_profiles": runner.served_profile_names()}
-            return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
+    register_control_verbs(runner, get_hermes_home(), server=server)
+    server.ticket_store = getattr(runner, "session_ticket_store", None)
+    server.set_verb_handlers({
+        "identify": lambda: _identify_gateway_runtime(runner),
+        "pause-for-update": _pause_for_update_handler,
+        "rescan-profiles": _rescan_profiles_handler,
+        "migrate-profile-identity": migrate_profile_identity_verb(runner),
+        "unserve-profile": unserve_profile_verb(runner),
+        "serve-profile": serve_profile_verb(runner),
+        "purge-profile-identity": purge_profile_identity_verb(runner),
+        "active-work": active_work_verb(runner, _main_loop),
+        "reload-plugins": reload_plugins_verb(runner, _main_loop),
+        "relay-link": relay_link_verb,
+    })
+    runner.session_control_server = server
 
-        _control_server = GatewayControlServer(
-            verb_handlers={"pause-for-update": _pause_for_update_handler, "identify": _identify_runtime,
-                           "rescan-profiles": _rescan_profiles_handler,
-                           "migrate-profile-identity": migrate_profile_identity_verb(runner),
-                           "unserve-profile": unserve_profile_verb(runner),
-                           "serve-profile": serve_profile_verb(runner),
-                           "purge-profile-identity": purge_profile_identity_verb(runner),
-                           # `hermes gateway stop/restart` refuse while this names live work.
-                           "active-work": active_work_verb(runner, _main_loop),
-                           # A plugin installed/enabled by another process loads now and re-wires the
-                           # live adapters' handlers (#87770); tools/prompt still wait for the next session.
-                           "reload-plugins": reload_plugins_verb(runner, _main_loop),
-                           # The per-gateway relay secret exists only in this process: the dashboard
-                           # mints Team Gateway link codes through it.
-                           "relay-link": relay_link_verb})
-        _control_server.ticket_store = runner.session_ticket_store
-        # The public client lookup answers from the same descriptor ``identify`` does.
-        from gateway.control_resolve import resolve_profile_handler
-        _control_server.resolve_handler = resolve_profile_handler(_identify_runtime)
-        # The Webapp's verbs answer from the socket's first moment ("starting" until the listener
-        # settles): a client polling a restarting gateway must never read "unknown verb" as a failure.
-        from gateway.webapp_listener import register_control_verbs
-        from hermes_constants import get_hermes_home
-        register_control_verbs(runner, get_hermes_home(), server=_control_server)
-        if not await _control_server.start():
-            _control_server = None
-        else:
-            atexit.register(_control_server.cleanup_files)
-            # Hosted-room transports install onto this listener; bind it here so every launcher
-            # that starts the control socket (not only start_gateway) exposes it.
-            runner.session_control_server = _control_server
-    except Exception as _cs_exc:
-        logger.error("Control socket startup failed; the gateway cannot start without it: %s", _cs_exc)
-        _control_server = None
-    return _control_server
+
+async def _start_gateway_start_control_socket(runner=None):
+    """Bind after claiming the PID file, before opening the launch store."""
+    from gateway.control_resolve import resolve_profile_handler
+    from gateway.control_socket import GatewayControlServer
+    from gateway.webapp_listener import register_control_verbs
+    from hermes_constants import get_hermes_home
+
+    server = GatewayControlServer(verb_handlers={"identify": _identify_gateway_runtime})
+    server.resolve_handler = resolve_profile_handler(server.identify)
+    if runner is None:
+        register_control_verbs(SimpleNamespace(), get_hermes_home(), server=server)
+    else:
+        _bind_gateway_control_runtime(server, runner)
+    if not await server.start():
+        return None
+    atexit.register(server.cleanup_files)
+    return server
 
 
 def _cron_registry_profile_count(ticked: list) -> int:
@@ -856,18 +847,36 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
     _planned_stop_watcher_stop = None
     try:
         _start_gateway_configure_logging(verbosity)
+        _control_server = await _start_gateway_start_control_socket()
+        if _control_server is None:
+            raise RuntimeError("gateway session bootstrap control listener unavailable")
 
         from gateway.run_startup import recover_left_core_at_gateway_start
         if await asyncio.to_thread(recover_left_core_at_gateway_start) and config is None:
             resolved_config = _reload_config_keeping_multiplex_verdict(resolved_config)
 
-        from gateway.run_runtime import initialize_gateway_runtime, pin_launch_store, unpin_launch_store
-        _launch_store_pin = await asyncio.to_thread(pin_launch_store)
+        from gateway.run_runtime import initialize_gateway_runtime
+
+        loop = asyncio.get_running_loop()
+        build_runner = loop.run_in_executor(None, copy_context().run, GatewayRunner, resolved_config)
         try:
-            runner = GatewayRunner(resolved_config)
-        finally:
-            unpin_launch_store(_launch_store_pin)
+            runner = await asyncio.shield(build_runner)
+        except asyncio.CancelledError:
+            # Keep the reservation until construction settles and its stores can be closed.
+            while not build_runner.done():
+                try:
+                    await asyncio.shield(build_runner)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not build_runner.cancelled():
+                if build_runner.exception() is None:
+                    runner = build_runner.result()
+            raise
         await initialize_gateway_runtime(runner)
+        await asyncio.to_thread(runner.session_store._ensure_loaded)
+        _bind_gateway_control_runtime(_control_server, runner)
         # Multiplex: swap the launch-home file handlers for per-profile routers so each profile's records
         # land in its own logs/. Must run after the runner resolved (possibly None) config and setup_logging.
         # See #82936.
@@ -883,8 +892,6 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             runner, _signal_initiated_shutdown)
 
         restart_signal_handler = _start_gateway_make_restart_signal_handler(runner)
-
-        loop = asyncio.get_running_loop()
 
         # Swallow transient network errors from background tasks; one unhandled httpx error would kill us.
         # Issues #31066 / #31110: an unhandled ``telegram.error.TimedOut`` (or peer NetworkError / httpx
@@ -914,12 +921,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             name="planned-stop-watcher")
         _planned_stop_watcher_thread.start()
 
-        # Right after the PID claim (which makes us authoritative). Fatal: local clients attach only
-        # with tickets minted on this listener, so startup aborts without it.
-        _control_server = await _start_gateway_start_control_socket(runner)
-        if _control_server is None:
-            raise RuntimeError("gateway session bootstrap control listener unavailable")
-        # Now the attach channel answers: republish the host record with the settled served set.
+        # Republish the host record with the settled served set.
         _refresh_host_gateway_record(runner)
         _log_standalone_profiles_at_boot(runner)
         from gateway.run_runtime import start_gateway_runtime_api

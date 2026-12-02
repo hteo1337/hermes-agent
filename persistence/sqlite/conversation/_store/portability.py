@@ -12,7 +12,7 @@ from persistence.sqlite._schema import _parse_schema_columns
 from persistence.sqlite._schema_ddl import SCHEMA_SQL
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.sql_common import _sql_preview_raw, _sql_session_last_active
-from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+from persistence.sqlite._policy_index import POLICY_PREFIX
 from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, SKILL_SCAFFOLD_SQL_LIKE,
 )
