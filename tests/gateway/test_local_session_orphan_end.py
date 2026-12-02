@@ -165,16 +165,18 @@ async def test_an_orphan_end_leaves_an_unknown_turn_for_its_user(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_boot_restores_only_open_sessions_and_an_ended_one_on_first_touch(tmp_path, monkeypatch):
+async def test_boot_leaves_open_and_ended_sessions_unmounted_until_touched(tmp_path, monkeypatch):
     first, _ = await _owner(tmp_path, monkeypatch)
     ended, live = _create(first, 'finished').session_id, _create(first, 'ongoing').session_id
     assert first.persistence.bindings.end_idle(epoch=first.epoch, session_id=ended, target_id=ended, reason='cli_close')
 
     authority, _ = await _owner(tmp_path, monkeypatch)
-    assert live in authority.sessions and ended not in authority.sessions
-    _, resumed = await _attach(authority, ended)
-    assert [message['content'] for message in resumed['messages']] == ['finished']
-    assert ended in authority.sessions
+    assert not authority.sessions
+    for sid, text in ((ended, 'finished'), (live, 'ongoing')):
+        viewer, resumed = await _attach(authority, sid)
+        assert [message['content'] for message in resumed['messages']] == [text]
+        assert sid in authority.sessions
+        await viewer.close()
 
 
 @pytest.mark.asyncio
@@ -210,34 +212,54 @@ async def test_work_finishing_after_close_and_restart_is_noted_on_the_ended_sess
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('viewer_returns', [False, True])
-async def test_a_session_open_when_the_gateway_stopped_ends_after_boot(tmp_path, monkeypatch, viewer_returns):
-    from gateway.session_local_recovery import recover_local_sessions
+@pytest.mark.parametrize(('viewer_returns', 'compressed'), [(False, False), (True, False), (False, True)])
+async def test_a_session_open_when_the_gateway_stopped_ends_after_boot(tmp_path, monkeypatch, viewer_returns, compressed):
+    from gateway.session_local_startup import recover_local_sessions_async
 
     armed = _capture_timers(monkeypatch)
     _stale_rows(monkeypatch)
     first, _ = await _owner(tmp_path, monkeypatch)
     sid = _create(first).session_id
     await _attach(first, sid)  # the gateway stops with this viewer attached: no detach ever runs
+    target = sid
+    if compressed:
+        from gateway import session_viewer_close
+        from tests.gateway.test_local_receipt_untracked_compression import _compact_like_0_22_2
+
+        target = 'classic-tip'
+        _compact_like_0_22_2(first.persistence, sid, target)
+        def age_parent(conn):
+            conn.execute('UPDATE sessions SET started_at=1, last_activity_at=1 WHERE id=?', (sid,))
+            conn.execute('UPDATE messages SET timestamp=1 WHERE session_id=?', (sid,))
+
+        raw_holder(first.persistence)._execute_write(age_parent)
+        monkeypatch.setattr(session_viewer_close, 'STARTUP_IDLE_S', 600)
 
     authority, finalized = await _owner(tmp_path, monkeypatch)
-    recover_local_sessions(authority, schedule=True)
-    assert [delay for delay, _ in armed] == [300.0]
+    await recover_local_sessions_async(authority, schedule=True)
+    [(delay, callback)] = armed
+    if compressed:
+        assert 540 < delay <= 600
+        assert authority.persistence.bindings.receipt(sid).current_target == sid
+    else:
+        assert delay == 300.0
+    assert sid not in authority.sessions
     if viewer_returns:
         await _attach(authority, sid)
-    armed[0][1]()
+    callback()
     if viewer_returns:
         await asyncio.sleep(0)
         assert session_row(authority.persistence, sid)['ended_at'] is None and finalized == []
     else:
-        await async_wait_until(lambda: finalized == ['startup_orphan_reap'])
-        assert session_row(authority.persistence, sid)['end_reason'] == 'startup_orphan_reap'
+        await async_wait_until(lambda: finalized == ['startup_orphan_reap'] and sid not in authority.sessions)
+        assert session_row(authority.persistence, target)['end_reason'] == 'startup_orphan_reap'
+        assert authority.persistence.bindings.receipt(sid).current_target == target
 
 
 @pytest.mark.asyncio
 async def test_a_session_active_before_the_restart_is_kept_for_its_idle_classic_cli(tmp_path, monkeypatch):
     """An idle classic CLI redials only on its next call: boot must not end its session in minutes."""
-    from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
     from gateway.session_viewer_close import STARTUP_IDLE_S
 
     armed = _capture_timers(monkeypatch)
@@ -246,22 +268,15 @@ async def test_a_session_active_before_the_restart_is_kept_for_its_idle_classic_
     await _attach(first, sid)
 
     authority, _ = await _owner(tmp_path, monkeypatch)
-    recover_local_sessions(authority, schedule=True)
+    await recover_local_sessions_async(authority, schedule=True)
     [(delay, _)] = armed
     assert STARTUP_IDLE_S - 60 < delay <= STARTUP_IDLE_S
 
 
 def test_the_startup_idle_probe_does_not_nest_its_read_context(tmp_path, monkeypatch):
-    """``_idle_s`` runs on the boot thread, and a store read must not open inside another.
-
-    A read that lands on the degraded path (no WAL: DELETE journal / NFS fallback) waits on the
-    writer's non-reentrant lock. Resolving the session id inside ``_idle_s``'s own read context
-    re-entered ``_read_ctx`` and waited on the lock this thread already held, so boot never
-    reached the control socket and the liveness watchdog killed the gateway on every restart.
-    Re-entry fails here instead of wedging the runner on that deadlock.
-    """
+    """The compact activity query cannot reenter the non-reentrant fallback writer lock."""
     from contextlib import contextmanager
-    from gateway.session_viewer_close import _idle_s
+
     from persistence_assembly import open_persistence, profile_scope
 
     db = open_persistence(profile_scope(home=tmp_path))
@@ -273,7 +288,7 @@ def test_the_startup_idle_probe_does_not_nest_its_read_context(tmp_path, monkeyp
     @contextmanager
     def guarded_read_ctx(*args, **kwargs):
         nonlocal depth
-        assert depth == 0, '_idle_s opened a read context inside another read context'
+        assert depth == 0, 'startup activity opened a nested read context'
         depth += 1
         try:
             with original(*args, **kwargs) as conn:
@@ -283,7 +298,7 @@ def test_the_startup_idle_probe_does_not_nest_its_read_context(tmp_path, monkeyp
 
     monkeypatch.setattr(holder, '_read_ctx', guarded_read_ctx)
     try:
-        assert _idle_s(SimpleNamespace(persistence=db), 's1') >= 0
+        assert db.bindings.boot_open_sessions() == {}
     finally:
         db.close()
 
@@ -296,7 +311,7 @@ def test_the_startup_idle_probe_does_not_nest_its_read_context(tmp_path, monkeyp
      'sessions:\n  orphan_end_grace_s: 60\n', [60.0], [60.0]),
 ])
 async def test_the_legacy_reap_opt_outs_hold_until_the_new_key_is_set(tmp_path, monkeypatch, config, startup, detach):
-    from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
 
     armed = _capture_timers(monkeypatch)
     _stale_rows(monkeypatch)
@@ -306,7 +321,7 @@ async def test_the_legacy_reap_opt_outs_hold_until_the_new_key_is_set(tmp_path, 
     (first.persistence.scope.profile_dir / 'config.yaml').write_text(config)
 
     authority, _ = await _owner(tmp_path, monkeypatch)
-    recover_local_sessions(authority, schedule=True)
+    await recover_local_sessions_async(authority, schedule=True)
     assert [delay for delay, _ in armed] == startup
     viewer, _ = await _attach(authority, sid)
     await viewer.close()
@@ -316,7 +331,7 @@ async def test_the_legacy_reap_opt_outs_hold_until_the_new_key_is_set(tmp_path, 
 @pytest.mark.asyncio
 async def test_a_session_left_with_queued_input_ends_after_boot_once_it_drains(tmp_path, monkeypatch):
     import gateway.session_finite as finite
-    from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
 
     armed = _capture_timers(monkeypatch)
     _stale_rows(monkeypatch)
@@ -332,7 +347,7 @@ async def test_a_session_left_with_queued_input_ends_after_boot_once_it_drains(t
     monkeypatch.setattr(finite, 'execute_finite_admission', execute)
 
     authority, finalized = await _owner(tmp_path, monkeypatch)  # the gateway stopped before running it
-    recover_local_sessions(authority, schedule=True)
+    await recover_local_sessions_async(authority, schedule=True)
     await async_wait_until(lambda: executed == ['queued']
                            and not authority.persistence.admissions.list(session_id=sid))
     assert [delay for delay, _ in armed] == [300.0]

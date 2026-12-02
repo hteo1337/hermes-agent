@@ -1,4 +1,4 @@
-"""Contract cases for the authority operations ``legacy_adoption_scan``, ``pending_ledger_status``, ``mark_delegation_delivered``, ``replace_deferred_pick``, ``history_binding``, ``handoff_head`` and ``boot_session_ids``.
+"""Contract cases for the authority operations ``legacy_adoption_scan``, ``pending_ledger_status``, ``mark_delegation_delivered``, ``replace_deferred_pick``, ``history_binding``, ``handoff_head`` and compact boot recovery.
 
 Malformed receipts are seeded through the reference meta space and gate on failpoints, as the lineage suite seeds them.
 """
@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from persistence import DelegationId, SessionId
+from persistence import AuthorityRefusal, DelegationId, SessionId
 from persistence.authority import runtime as rt
 from persistence.authority.bindings import LegacyAdoptionScan, local_session_id
 from persistence.authority.coordination import DeliveryState
@@ -256,27 +256,47 @@ def test_handoff_head_answers_a_malformed_receipt_without_an_owner(backend, scop
         assert head(SessionId(sid)) == (None, sid)
 
 
-# ── boot_session_ids ──────────────────────────────────────────────────────
+# ── Local boot work ──────────────────────────────────────────────────────
 
 
-def test_boot_session_ids_keeps_restorable_receipts(backend, scope_a):
+def test_boot_queries_select_pending_and_close_work_separately_from_orphan_activity(backend, scope_a):
     store = backend.open(scope_a)
-    boot = store.bindings.boot_session_ids
     epoch = begin(store)
-    ids = {name: _local(store, epoch, "req-H-" + name) for name in ("open", "ended", "comp", "queued", "term", "close")}
+    names = ("open", "ended", "comp", "no-tip", "queued", "unknown", "term", "close")
+    ids = {name: _local(store, epoch, "req-H-" + name) for name in names}
     _admit(store, epoch, ids["queued"], "hq")
+    _admit(store, epoch, ids["unknown"], "hu")
+    store.admissions.claim(epoch=epoch, session_id=ids["unknown"])
     store.admissions.cancel(epoch=epoch, admission_id=_admit(store, epoch, ids["term"], "ht").admission_id)
-    store.runtime.store_viewer_close(epoch, session_id=ids["close"], record="{}")
-    for name in ("ended", "comp", "queued", "term", "close"):
-        store.sessions.end(ids[name], "compression" if name == "comp" else "user_exit")
-    # CONTRACT: open, compression-ended, unsettled input on the receipt id, or a stored viewer close; an ended target with only settled input is left for first touch.
-    assert set(boot()) == {ids[name] for name in ("open", "comp", "queued", "close")}
+    close = '{"reason":"cli_close"}'
+    store.runtime.store_viewer_close(epoch, session_id=ids["close"], record=close)
+    tip = SessionId("h-comp-tip")
+    store.sessions.create(NewSession(session_id=tip, source="cli", parent_session_id=ids["comp"],
+                                     session_key="route-req-H-comp", chat_id=ids["comp"], user_id="user-1"))
+    for name in ("ended", "comp", "no-tip", "queued", "unknown", "term", "close"):
+        store.sessions.end(ids[name], "compression" if name in ("comp", "no-tip") else "user_exit")
+    store.admissions.recover(epoch=begin(store, "instance-b"))
+
+    pending = store.bindings.boot_pending_sessions()
+    closes = dict(store.runtime.viewer_closes())
+    assert pending == {ids["queued"]: False, ids["unknown"]: True}
+    assert closes == {ids["close"]: close}
+    assert store.bindings.boot_open_sessions() == {
+        ids["open"]: store.sessions.last_active(ids["open"]),
+        ids["comp"]: store.sessions.last_active(tip),
+    }
+    # Idle receipts remain available for first touch; discovery does not adopt the continuation.
+    for name in ("open", "ended", "comp", "term"):
+        assert ids[name] not in pending and ids[name] not in closes
+        assert store.bindings.receipt(ids[name]).current_target == ids[name]
 
 
-def test_boot_session_ids_keeps_a_receipt_that_names_no_row(backend, scope_a):
+def test_boot_queries_never_offer_an_undecodable_idle_receipt(backend, scope_a):
     store = backend.open(scope_a)
-    boot = store.bindings.boot_session_ids
     require_failpoints(backend)
     _seed_receipt_text(backend, scope_a, "h-mal", "not json")
-    # CONTRACT: an undecodable receipt joins no row, so it reads as open and boot restores it (its own reads then refuse it).
-    assert boot() == ["h-mal"]
+    assert store.bindings.boot_open_sessions() == {}
+    assert store.bindings.boot_pending_sessions() == {}
+    assert store.runtime.viewer_closes() == []
+    with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
+        store.bindings.receipt(SessionId("h-mal"))

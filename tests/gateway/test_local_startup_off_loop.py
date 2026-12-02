@@ -29,7 +29,7 @@ def _empty_cron_receipts(authority, monkeypatch, count=12):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('phase', ['cold', 'late', 'late-idle'])
 async def test_local_backlog_read_leaves_owner_loop_responsive(tmp_path, monkeypatch, phase):
-    from gateway import session_local_recovery as recovery
+    from gateway import session_local_startup as startup
     from gateway.run_runtime import recover_gateway_native_sessions
 
     first, _ = await _owner(tmp_path, monkeypatch)
@@ -39,7 +39,7 @@ async def test_local_backlog_read_leaves_owner_loop_responsive(tmp_path, monkeyp
     entered, release, control = threading.Event(), threading.Event(), threading.Event()
     observed = []
     from gateway import session_viewer_close as closing
-    target, name = (closing, '_idle_s') if phase == 'late-idle' else (recovery, 'local_receipt_ids')
+    target, name = (closing, 'startup_orphan_delays') if phase == 'late-idle' else (startup, '_prepare')
     original = getattr(target, name)
 
     def stalled(authority, *args):
@@ -65,7 +65,7 @@ async def test_local_backlog_read_leaves_owner_loop_responsive(tmp_path, monkeyp
     try:
         if phase == 'cold':
             restored, _ = await _owner(tmp_path, monkeypatch)
-            assert len(restored.sessions) == 12
+            assert not restored.sessions
         else:
             await recover_gateway_native_sessions(first.runner)
         assert control.is_set(), 'local receipt scan blocked the owner control task'

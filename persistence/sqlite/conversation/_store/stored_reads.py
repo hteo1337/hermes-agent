@@ -16,7 +16,7 @@ from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite.conversation._store.compaction_display import not_a_later_tool_copy_sql
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
-from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+from persistence.sqlite._policy_index import POLICY_PREFIX
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _dedupe_display_generations, _display_rows_from_conn, _encode_content, _fetch_conversation_rows,
     _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,

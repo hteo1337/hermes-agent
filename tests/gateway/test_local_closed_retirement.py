@@ -128,7 +128,7 @@ async def test_prompt_admitted_while_the_close_runs_is_never_stranded(tmp_path, 
 @pytest.mark.asyncio
 async def test_retired_session_is_forgotten_by_delete_and_prune(tmp_path, monkeypatch):
     from gateway.config import Platform
-    from gateway.session_mutations import retire_live_sessions
+    from gateway.session_prune import _apply
 
     runner, authority, db = await _owner(tmp_path, monkeypatch)
     try:
@@ -138,7 +138,13 @@ async def test_retired_session_is_forgotten_by_delete_and_prune(tmp_path, monkey
                                what="the closed session to leave memory")
         local = runner._delivery_adapter_for(type("S", (), {"platform": Platform.LOCAL})())
         assert ref.session_id in local.sources and ref.session_id in local.policies
-        retire_live_sessions(authority, [ref.session_id])  # the bulk prune's path: no restore first
+        def fail_cleanup(*args, **kwargs):
+            assert db.sessions.get(ref.session_id) is None
+            raise OSError('injected post-commit cleanup failure')
+
+        monkeypatch.setattr('session_retention.after_sessions_removed', fail_cleanup)
+        with pytest.raises(OSError, match='injected post-commit cleanup failure'):
+            await _apply(authority, {'older_than_days': None}, None)
         assert ref.session_id not in local.sources
         assert ref.session_id not in local.policies
         assert ref.session_id not in authority.launch_sources

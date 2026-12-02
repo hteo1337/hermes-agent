@@ -5,6 +5,7 @@ is only a viewer, so the owner stamps it when the last subscription goes or the 
 a writer, source='acp' rows stay open forever and the ended-session guard keeps prune/archive away.
 A later ``session/load`` + prompt reopens the row (``session_local_recovery.reopen_local_session``).
 """
+import asyncio
 import logging
 
 from gateway.session_persistence import authority_persistence
@@ -18,6 +19,10 @@ def end_idle_acp_session(authority, session_id):
     live = authority.sessions.get(session_id)
     if live is not None and live.subscribers:
         return False
+    return _end_idle_acp_session(authority, session_id)
+
+
+def _end_idle_acp_session(authority, session_id):
     store = authority_persistence(authority)
     try:
         receipt = store.bindings.receipt(session_id)
@@ -60,14 +65,18 @@ async def reopen_if_reattached(authority, session_id, ended):
     it watches is live again (the stamp would make active work prune/archive eligible)."""
     live = authority.sessions.get(session_id)
     if ended and live is not None and live.subscribers:
-        import asyncio
         store = authority_persistence(authority)
         target = store.bindings.receipt(session_id).entry['session_id']
         await asyncio.to_thread(store.sessions.reopen, target)
     return ended
 
 
-def end_idle_acp_sessions(authority):
-    """Gateway shutdown: every ACP session nobody is viewing, attached this run or not."""
-    ids = authority_persistence(authority).bindings.local_session_ids()
-    return sum(end_idle_acp_session(authority, sid) for sid in ids)
+def _end_unviewed_acp_sessions(authority, viewed):
+    ids = authority_persistence(authority).bindings.local_session_ids(source='acp')
+    return sum(_end_idle_acp_session(authority, sid) for sid in ids if sid not in viewed)
+
+
+async def end_idle_acp_sessions(authority):
+    """Gateway shutdown: end every unviewed ACP session."""
+    viewed = {sid for sid, live in authority.sessions.items() if live.subscribers}
+    return await asyncio.to_thread(_end_unviewed_acp_sessions, authority, viewed)

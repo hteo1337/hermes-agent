@@ -25,7 +25,7 @@ def _pause_prepared(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('race', ['attach', 'close', 'retire', 'adapter', 'route', 'activity'])
+@pytest.mark.parametrize('race', ['attach', 'close', 'cancel', 'retire', 'adapter', 'route', 'activity'])
 async def test_suspended_prepare_rechecks_live_state(tmp_path, monkeypatch, race):
     from gateway.config import Platform
     from gateway.session_local_startup import recover_local_sessions_async
@@ -69,8 +69,10 @@ async def test_suspended_prepare_rechecks_live_state(tmp_path, monkeypatch, race
             authority.runner.session_store._entries[route].yolo = True
             authority.runner.session_store._entries[route].updated_at += timedelta(seconds=1)
 
+        from gateway.session_viewer_close import forget_persisted_close
         action = {
-            'attach': attach, 'close': close_new, 'route': replace_route, 'activity': activity,
+            'attach': attach,
+            'cancel': lambda: forget_persisted_close(authority, sid, close.record), 'close': close_new, 'route': replace_route, 'activity': activity,
             'retire': lambda: setattr(authority, 'retiring', True),
             'adapter': lambda: authority.runner.adapters.__setitem__(Platform.LOCAL, object()),
         }[race]()
@@ -81,13 +83,14 @@ async def test_suspended_prepare_rechecks_live_state(tmp_path, monkeypatch, race
         await asyncio.gather(*mutation_tasks(authority))
         if race == 'attach':
             assert authority.sessions[sid].subscribers
-            assert other in authority.sessions and other in authority.orphan_closes
+            assert other not in authority.sessions and other in authority.orphan_closes
             assert authority.persistence.runtime.viewer_close(sid) is None
             assert sid not in authority.pending_closes and sid not in authority.orphan_closes
         elif race == 'close':
             assert authority.pending_closes[sid] is newer
-        elif race in ('retire', 'adapter', 'route'):
+        elif race in ('cancel', 'retire', 'adapter', 'route'):
             assert sid not in authority.sessions and scheduled == []
+            assert sid not in authority.pending_closes
         else:
             assert sid in authority.sessions
             assert authority.runner.session_store._entries[route].yolo is True
@@ -111,6 +114,8 @@ async def test_cancelled_compression_preparation_retains_ownership_until_worker_
 
     authority, _ = await _owner(tmp_path, monkeypatch)
     sid = _create(authority).session_id
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id='owner',
+        session_id=sid, request_id='queued', payload={'text': 'queued'})
     _compact_like_0_22_2(authority.persistence, sid, 'child')
     authority.sessions.clear()
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -162,6 +167,8 @@ async def test_compression_committed_between_adoption_scan_and_prepare_is_caught
 
     authority, _ = await _owner(tmp_path, monkeypatch)
     sid = _create(authority).session_id
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id='owner',
+        session_id=sid, request_id='queued', payload={'text': 'queued'})
     original, calls = startup._prepare, []
 
     def intervening(*args):
@@ -231,6 +238,8 @@ async def test_refused_publication_reprepares_with_paced_backoff_and_one_warning
     from gateway import session_local_startup as startup
     authority, _ = await _owner(tmp_path, monkeypatch)
     sid = _create(authority).session_id
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id='owner',
+        session_id=sid, request_id='queued', payload={'text': 'queued'})
     authority.sessions.clear()
     real_publish, refusals, slept = startup._publish, [], []
 

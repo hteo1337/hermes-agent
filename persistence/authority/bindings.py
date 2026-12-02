@@ -293,8 +293,8 @@ class SessionBindingRepository(Protocol):
         """The stored creation receipt; no receipt, an undecodable one or one that is not an object is ``storage_unavailable``. The identity is not checked against the addressed id."""
         ...
 
-    def local_session_ids(self) -> list[SessionId]:
-        """Every id holding a creation receipt, in store order."""
+    def local_session_ids(self, *, source: str | None = None) -> list[SessionId]:
+        """IDs holding creation receipts, optionally filtered by stored policy source."""
         ...
 
     def list_lineages(self) -> list[LocalLineage]:
@@ -349,6 +349,14 @@ class SessionBindingRepository(Protocol):
         """``(local owner or None, head row)`` a ``/handoff`` of ``session_id`` moves: the lineage owner and its receipt in one read; when the receipt names a current target, the owner and that target's compression tip; otherwise None and the tip of ``session_id``. A malformed receipt names no target; a missing row answers ``(None, session_id)``."""
         ...
 
-    def boot_session_ids(self) -> list[SessionId]:
-        """The receipt ids boot restores, in one read (gateway/session_local_recovery.py:366-371, :412-417): the receipt's target row is open, missing or ended by compression, or the receipt's id has a queued, started or unknown admission, or a stored viewer close. A receipt that does not decode names no target row, so it is kept. Order unspecified."""
+    def boot_open_sessions(self) -> dict[SessionId, float | None]:
+        """Non-ACP receipt IDs and activity of open targets or their adoptable open compression tips."""
+        ...
+
+    def boot_pending_sessions(self) -> dict[SessionId, bool]:
+        """Receipt IDs with unsettled input and whether each has an unknown admission."""
+        ...
+
+    def route_target(self, session_id: SessionId) -> tuple[str | None, str | None]:
+        """The current receipt's route and target, queried without reading its policy."""
         ...
