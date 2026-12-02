@@ -25,6 +25,13 @@ CREATE INDEX IF NOT EXISTS {_INDEX}
 """
 
 
+def decode_policy_receipt(raw):
+    receipt = json.loads(raw)
+    if not isinstance(receipt, dict):
+        raise ValueError('invalid receipt')
+    return receipt
+
+
 def _indexed_meta(conn):
     has_index = conn.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?", (_INDEX,),
@@ -59,14 +66,16 @@ def policy_ids_for_source(conn, source):
         f'SELECT key FROM {table} WHERE {_POLICIES} AND {source_field} = ?', (source,))]
 
 
-def open_policy_activity(conn, last_active_sql):
-    """Receipt IDs and activity for open targets eligible for startup orphan handling."""
+def orphan_policy_targets(conn, last_active_sql):
+    """Project open targets and compression parents for startup orphan handling."""
     table = _indexed_meta(conn)
     target = _safe_expression(table, _TARGET)
     source = _safe_expression(table, _SOURCE)
-    return {key[len(POLICY_PREFIX):]: last_active for key, last_active in conn.execute(
-        f'SELECT key, {last_active_sql} FROM {table} JOIN sessions s ON s.id = {target} '
-        f"WHERE {_POLICIES} AND s.ended_at IS NULL AND {source} IS NOT 'acp'")}
+    return conn.execute(
+        f'SELECT key, s.ended_at IS NOT NULL, '
+        f'CASE WHEN s.ended_at IS NULL THEN {last_active_sql} END '
+        f'FROM {table} JOIN sessions s ON s.id = {target} '
+        f"WHERE {_POLICIES} AND (s.ended_at IS NULL OR s.end_reason = 'compression') AND {source} IS NOT 'acp'")
 
 
 def moved_policy_targets(conn):

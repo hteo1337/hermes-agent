@@ -242,9 +242,9 @@ async def _settle_orphan_close(authority, session_id, reason, handle):
         try:
             if authority.orphan_closes.get(session_id) is not handle or _stopping(authority):
                 return
-            if not await asyncio.to_thread(orphan_candidate, authority, session_id):
-                return
             if not await adopt_before_restore(authority, session_id):
+                return
+            if not await asyncio.to_thread(orphan_candidate, authority, session_id):
                 return
             if authority.orphan_closes.get(session_id) is not handle or _stopping(authority):
                 return
@@ -254,6 +254,7 @@ async def _settle_orphan_close(authority, session_id, reason, handle):
             live = authority.sessions[session_id]
             if live.subscribers:
                 return
+            del authority.orphan_closes[session_id]
             authority.pending_closes[session_id] = close = _PendingClose(reason)
             await _store_and_settle(authority, session_id, live, close)
         except AuthorityRefusal:

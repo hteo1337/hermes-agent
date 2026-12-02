@@ -19,7 +19,7 @@ from session_rules.legacy_local import not_client_labels
 from session_rules.local_create import same_create_retry
 
 from .._policy_index import (
-    POLICY_PREFIX, open_policy_activity, policy_ids_for_source, policy_summaries, policy_summary,
+    POLICY_PREFIX, decode_policy_receipt, orphan_policy_targets, policy_ids_for_source, policy_summaries, policy_summary,
 )
 from ..conversation._store.sql_common import _sql_session_last_active
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
@@ -123,10 +123,7 @@ def local_receipt(holder, session_id):
     if row is None:
         raise AuthorityRefusal('storage_unavailable')
     try:
-        value = json.loads(row[0])
-        if not isinstance(value, dict):
-            raise ValueError('invalid receipt')
-        return value
+        return decode_policy_receipt(row[0])
     except (TypeError, ValueError) as exc:
         raise AuthorityRefusal('storage_unavailable') from exc
 
@@ -193,8 +190,31 @@ def handoff_head(holder, session_id):
 
 
 def boot_open_sessions(holder):
+    activity_sql = _sql_session_last_active('s')
+    opened = {}
     with holder._read_ctx() as conn:
-        return open_policy_activity(conn, _sql_session_last_active('s'))
+        for key, compressed, activity in orphan_policy_targets(conn, activity_sql):
+            if compressed:
+                tip = _open_compression_tip(conn, key, activity_sql)
+                if tip is None:
+                    continue
+                activity = tip[0]
+            opened[key[len(POLICY_PREFIX):]] = activity
+    return opened
+
+
+def _open_compression_tip(conn, key, activity_sql):
+    raw = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+    try:
+        continuation = adoptable_compression(conn, decode_policy_receipt(raw[0]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if continuation is None:
+        return None
+    return conn.execute(
+        f'SELECT {activity_sql} FROM sessions s WHERE s.id=? AND s.ended_at IS NULL',
+        (continuation[0][-1],),
+    ).fetchone()
 
 
 def boot_pending_sessions(holder):

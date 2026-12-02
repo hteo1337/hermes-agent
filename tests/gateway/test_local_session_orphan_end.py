@@ -212,8 +212,8 @@ async def test_work_finishing_after_close_and_restart_is_noted_on_the_ended_sess
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('viewer_returns', [False, True])
-async def test_a_session_open_when_the_gateway_stopped_ends_after_boot(tmp_path, monkeypatch, viewer_returns):
+@pytest.mark.parametrize(('viewer_returns', 'compressed'), [(False, False), (True, False), (False, True)])
+async def test_a_session_open_when_the_gateway_stopped_ends_after_boot(tmp_path, monkeypatch, viewer_returns, compressed):
     from gateway.session_local_startup import recover_local_sessions_async
 
     armed = _capture_timers(monkeypatch)
@@ -221,19 +221,39 @@ async def test_a_session_open_when_the_gateway_stopped_ends_after_boot(tmp_path,
     first, _ = await _owner(tmp_path, monkeypatch)
     sid = _create(first).session_id
     await _attach(first, sid)  # the gateway stops with this viewer attached: no detach ever runs
+    target = sid
+    if compressed:
+        from gateway import session_viewer_close
+        from tests.gateway.test_local_receipt_untracked_compression import _compact_like_0_22_2
+
+        target = 'classic-tip'
+        _compact_like_0_22_2(first.persistence, sid, target)
+        def age_parent(conn):
+            conn.execute('UPDATE sessions SET started_at=1, last_activity_at=1 WHERE id=?', (sid,))
+            conn.execute('UPDATE messages SET timestamp=1 WHERE session_id=?', (sid,))
+
+        raw_holder(first.persistence)._execute_write(age_parent)
+        monkeypatch.setattr(session_viewer_close, 'STARTUP_IDLE_S', 600)
 
     authority, finalized = await _owner(tmp_path, monkeypatch)
     await recover_local_sessions_async(authority, schedule=True)
-    assert [delay for delay, _ in armed] == [300.0]
+    [(delay, callback)] = armed
+    if compressed:
+        assert 540 < delay <= 600
+        assert authority.persistence.bindings.receipt(sid).current_target == sid
+    else:
+        assert delay == 300.0
+    assert sid not in authority.sessions
     if viewer_returns:
         await _attach(authority, sid)
-    armed[0][1]()
+    callback()
     if viewer_returns:
         await asyncio.sleep(0)
         assert session_row(authority.persistence, sid)['ended_at'] is None and finalized == []
     else:
-        await async_wait_until(lambda: finalized == ['startup_orphan_reap'])
-        assert session_row(authority.persistence, sid)['end_reason'] == 'startup_orphan_reap'
+        await async_wait_until(lambda: finalized == ['startup_orphan_reap'] and sid not in authority.sessions)
+        assert session_row(authority.persistence, target)['end_reason'] == 'startup_orphan_reap'
+        assert authority.persistence.bindings.receipt(sid).current_target == target
 
 
 @pytest.mark.asyncio

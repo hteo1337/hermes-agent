@@ -220,6 +220,31 @@ def test_a_malformed_unrelated_route_or_policy_row_cannot_abort_a_delete(store, 
                          "WHERE key GLOB 'gateway.local_policy.v1:*')").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize('indexed', [True, False], ids=['indexed', 'pre-index'])
+def test_retirement_keeps_a_receipt_whose_decoded_target_survives(store, indexed):
+    from persistence.sqlite._policy_index import POLICY_PREFIX
+
+    holder = store.holder()
+    for sid in ('discarded', 'retained'):
+        create_session(holder, sid, 'cli')
+    raw = ('{"profile_id":"default","principal_id":"owner","request_id":"r","session_id":"owner",'
+           '"route":"route","policy":{},"entry":{"session_id":"discarded","session_id":"retained"}}')
+    key = POLICY_PREFIX + 'owner'
+
+    def seed(conn):
+        if not indexed:
+            conn.execute('DROP INDEX idx_state_meta_local_policy')
+        conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, raw))
+
+    holder._execute_write(seed)
+    assert store.bindings.receipt('owner').current_target == 'retained'
+    assert delete_session(holder, 'discarded', media_root=MEDIA_ROOT)
+    assert get_session(holder, 'discarded') is None
+    assert get_session(holder, 'retained') is not None
+    assert store.state_meta.get(key) == raw
+    assert store.bindings.receipt('owner').current_target == 'retained'
+
+
 def test_deleted_history_is_not_recoverable_from_worker_or_mutation_receipts(store):
     """A failed worker is terminalized by settlement without an execution.finish
     receipt, so its last receipt may be a history read; a rewind/compress receipt copies the

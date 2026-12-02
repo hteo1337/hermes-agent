@@ -400,8 +400,14 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         for sid in self.local_session_ids():
             receipt = meta[RECEIPT_PREFIX + sid]
             target = _policy_target(receipt)
-            if (isinstance(target, str) and target in sessions and sessions[target]["ended_at"] is None
-                    and _policy_source(receipt) != "acp"):
+            if not isinstance(target, str) or target not in sessions or _policy_source(receipt) == "acp":
+                continue
+            if sessions[target].get("end_reason") == "compression":
+                try:
+                    target = self.restorable(_to_binding(receipt)).current_target
+                except AuthorityRefusal:
+                    continue
+            if sessions[target]["ended_at"] is None:
                 opened[sid] = self._backend.sessions.last_active(SessionId(target))
         return opened
 

@@ -6,7 +6,7 @@ import threading
 from collections import OrderedDict
 
 
-from persistence.sqlite._policy_index import policy_summaries, policy_summary
+from persistence.sqlite._policy_index import decode_policy_receipt, policy_summaries, policy_summary
 
 
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'
@@ -24,8 +24,18 @@ def retire_local_receipts(conn, session_ids):
     targets = set(session_ids)
     if not targets:
         return
-    gone = [key for key, policy in policy_summaries(conn)
-            if isinstance((target := policy['entry']['session_id']), str) and target in targets]
+    gone = []
+    for key, policy in policy_summaries(conn):
+        candidate = policy['entry']['session_id']
+        if not isinstance(candidate, str) or candidate not in targets:
+            continue
+        raw = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+        try:
+            target = decode_policy_receipt(raw[0])['entry']['session_id']
+        except (KeyError, TypeError, ValueError):
+            continue
+        if isinstance(target, str) and target in targets:
+            gone.append(key)
     gone += [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
                                                 (API_DECLARED_PREFIX + '*',)) if value in targets]
     gone += [API_BINDING_PREFIX + sid for sid in targets]

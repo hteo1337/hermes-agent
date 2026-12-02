@@ -350,7 +350,7 @@ class SessionBindingRepository(Protocol):
         ...
 
     def boot_open_sessions(self) -> dict[SessionId, float | None]:
-        """Non-ACP receipt IDs and activity of open targets, for startup orphan handling."""
+        """Non-ACP receipt IDs and activity of open targets or their adoptable open compression tips."""
         ...
 
     def boot_pending_sessions(self) -> dict[SessionId, bool]:
