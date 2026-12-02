@@ -221,14 +221,15 @@ def test_a_malformed_unrelated_route_or_policy_row_cannot_abort_a_delete(store, 
 
 
 @pytest.mark.parametrize('indexed', [True, False], ids=['indexed', 'pre-index'])
-def test_retirement_keeps_a_receipt_whose_decoded_target_survives(store, indexed):
+@pytest.mark.parametrize('deleted', ['first', 'last'], ids=['delete-first-duplicate', 'delete-last-duplicate'])
+def test_retirement_follows_the_decoded_target_with_duplicate_fields(store, indexed, deleted):
     from persistence.sqlite._policy_index import POLICY_PREFIX
 
     holder = store.holder()
-    for sid in ('discarded', 'retained'):
+    for sid in ('first', 'last'):
         create_session(holder, sid, 'cli')
     raw = ('{"profile_id":"default","principal_id":"owner","request_id":"r","session_id":"owner",'
-           '"route":"route","policy":{},"entry":{"session_id":"discarded","session_id":"retained"}}')
+           '"route":"route","policy":{},"entry":{"session_id":"first","session_id":"last"}}')
     key = POLICY_PREFIX + 'owner'
 
     def seed(conn):
@@ -237,12 +238,18 @@ def test_retirement_keeps_a_receipt_whose_decoded_target_survives(store, indexed
         conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, raw))
 
     holder._execute_write(seed)
-    assert store.bindings.receipt('owner').current_target == 'retained'
-    assert delete_session(holder, 'discarded', media_root=MEDIA_ROOT)
-    assert get_session(holder, 'discarded') is None
-    assert get_session(holder, 'retained') is not None
-    assert store.state_meta.get(key) == raw
-    assert store.bindings.receipt('owner').current_target == 'retained'
+    assert store.bindings.receipt('owner').current_target == 'last'
+    assert delete_session(holder, deleted, media_root=MEDIA_ROOT)
+    surviving = 'last' if deleted == 'first' else 'first'
+    assert get_session(holder, deleted) is None
+    assert get_session(holder, surviving) is not None
+    if deleted == 'first':
+        assert store.state_meta.get(key) == raw
+        assert store.bindings.receipt('owner').current_target == 'last'
+    else:
+        assert store.state_meta.get(key) is None
+        with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+            store.bindings.receipt('owner')
 
 
 def test_deleted_history_is_not_recoverable_from_worker_or_mutation_receipts(store):
