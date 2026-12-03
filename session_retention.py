@@ -112,7 +112,7 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
 
 
 def after_cron_prune(store, store_home, outcome, *, sessions_dir: Path) -> None:
-    """Clean this pass's artifacts and a fixed allowance of older candidates."""
+    """Clean this pass's artifacts and a bounded backlog, even when no sessions were removed."""
     emit_session_deleted(store_home, outcome.deleted_ids, reason='prune', sessions_dir=sessions_dir)
     try:
         collect_retired_media(store, store_home, current_keys=outcome.artifact_keys,

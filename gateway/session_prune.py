@@ -139,7 +139,7 @@ async def run_scheduled_cron_prune(runner, days):
             routes.retire_runtime_sessions(outcome.deleted_ids, launch_routes_only=shared_index)
             retire_live_sessions(authority, outcome.deleted_ids, routes_already_retired=True)
             logging.getLogger(__name__).info("Cron retention pruned %d ended sessions", outcome.count)
-            await asyncio.to_thread(
-                after_cron_prune, store, store.scope.profile_dir, outcome, sessions_dir=routes.sessions_dir)
+        await asyncio.to_thread(
+            after_cron_prune, store, store.scope.profile_dir, outcome, sessions_dir=routes.sessions_dir)
 
     await asyncio.shield(track_mutation(authority, apply()))

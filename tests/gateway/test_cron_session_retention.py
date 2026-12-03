@@ -1,6 +1,7 @@
 """Cron retention through the live housekeeping entry point with a real SQLite store."""
 
 import asyncio
+import hashlib
 import inspect
 import json
 import os
@@ -290,8 +291,11 @@ async def test_cron_retention_bounds_artifact_backlog_and_prioritizes_current(ow
         path.touch()
         store.state_meta.set(SPILLOVER_PREFIX + path.name, json.dumps(path.name))
 
+    config = sessions_dir.parent / "config.yaml"
+    config.write_text("{}")
     await tick(runner)
     assert all(path.exists() for path in backlog)
+    config.write_text("sessions:\n  cron_retention_days: 1\n")
 
     seed(store, 'old')
     current = spill_dir / 'newly-retired.txt'
@@ -304,3 +308,64 @@ async def test_cron_retention_bounds_artifact_backlog_and_prioritizes_current(ow
     assert store.sessions.get('old') is None
     assert not current.exists()
     assert sum(path.exists() for path in backlog) == 3
+
+
+@pytest.mark.asyncio
+async def test_cron_retention_retries_failed_unlink_after_final_batch(owner, monkeypatch):
+    from pathlib import Path
+
+    runner, store, sessions_dir = owner
+    seed(store, 'old')
+    spill_dir = sessions_dir.parent / 'cache' / 'spillover'
+    spill_dir.mkdir(parents=True)
+    artifact = spill_dir / 'retired.txt'
+    artifact.touch()
+    pointer = _build_persisted_message(preview='preview', has_more=True, original_size=150000, file_path=str(artifact))
+    seed_messages(store, 'old', {'role': 'tool', 'content': pointer, 'timestamp': time.time() - 10 * DAY})
+    unlink = Path.unlink
+
+    def fail_for_artifact(path, *args, **kwargs):
+        if path == artifact:
+            raise OSError('spillover unavailable')
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'unlink', fail_for_artifact)
+        await tick(runner)
+
+    assert store.sessions.get('old') is None
+    assert artifact.exists()
+    await tick(runner)
+    assert not artifact.exists()
+
+
+@pytest.mark.asyncio
+async def test_cron_retention_rotates_past_held_media(owner, monkeypatch):
+    import session_retention
+    from gateway.session_ingress_media import native_inputs_root
+
+    runner, store, _ = owner
+    monkeypatch.setattr(session_retention, 'CRON_ARTIFACT_BACKLOG_LIMIT', 2)
+    root = native_inputs_root()
+    references = []
+    for data in (b'a', b'b', b'c'):
+        digest = hashlib.sha256(data).hexdigest()
+        path = root / digest / 'image.png'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        references.append({'path': str(path), 'sha256': digest, 'size': len(data)})
+    references.sort(key=lambda ref: hashlib.sha256(ref['path'].encode()).hexdigest())
+    held = [root / ref['sha256'] / 'image.png' for ref in references[:2]]
+    free = root / references[2]['sha256'] / 'image.png'
+    store.admissions.record_retired_media(references)
+    seed(store, 'owner', source='telegram')
+    seed_messages(store, 'owner', {'role': 'user', 'content': ' '.join(map(str, held)), 'timestamp': time.time()})
+
+    seed(store, 'first')
+    await tick(runner)
+    assert free.exists()
+
+    seed(store, 'second')
+    await tick(runner)
+    assert all(path.exists() for path in held)
+    assert not free.exists()

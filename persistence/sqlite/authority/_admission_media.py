@@ -117,16 +117,32 @@ def retired_candidates(holder, kind, *, current_keys, backlog_limit):
     bounds = prefix_range(prefix)
     # Primary-key range, not LIKE: the common no-candidate case costs one index probe.
     scan = 'SELECT key,value FROM state_meta WHERE key>=? AND key<?'
-    with holder._read_ctx() as conn:
-        if backlog_limit is None:
+    if backlog_limit is None:
+        with holder._read_ctx() as conn:
             rows = conn.execute(scan, bounds).fetchall()
-        else:
-            keys = json.dumps(sorted(key for key in current_keys if key.startswith(prefix)))
-            rows = conn.execute('SELECT key,value FROM state_meta WHERE key IN (SELECT value FROM json_each(?))',
-                                (keys,)).fetchall()
-            rows += conn.execute(scan + ' AND key NOT IN (SELECT value FROM json_each(?)) ORDER BY key LIMIT ?',
-                                 (*bounds, keys, backlog_limit)).fetchall()
+    else:
+        cursor_key = f'gateway.retired_artifact_cursor.v1.{kind}'
+        keys = json.dumps(sorted(key for key in current_keys if key.startswith(prefix)))
+        rows = holder._execute_write(
+            lambda conn: _rotate_retired_candidates(conn, scan, bounds, cursor_key, keys, backlog_limit))
     return [(key, json.loads(raw)) for key, raw in rows]
+
+
+def _rotate_retired_candidates(conn, scan, bounds, cursor_key, keys, limit):
+    current = conn.execute('SELECT key,value FROM state_meta WHERE key IN (SELECT value FROM json_each(?))',
+                           (keys,)).fetchall()
+    saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (cursor_key,)).fetchone()
+    cursor = saved[0] if saved else ''
+    scan += ' AND key NOT IN (SELECT value FROM json_each(?))'
+    order = ' ORDER BY key LIMIT ?'
+    backlog = conn.execute(scan + ' AND key>?' + order, (*bounds, keys, cursor, limit)).fetchall()
+    if saved and len(backlog) < limit:
+        backlog += conn.execute(scan + ' AND key<=?' + order,
+                                (*bounds, keys, cursor, limit - len(backlog))).fetchall()
+    if backlog:
+        # Move past held or failed candidates so other entries get a turn on the next pass.
+        conn.execute('INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)', (cursor_key, backlog[-1][0]))
+    return current + backlog
 
 
 def drop_retired_candidates(holder, keys):
