@@ -405,14 +405,14 @@ def _project_committed(authority, ref, operation, result):
         publish_cold_cache(live, ref.session_id)
 
 
-def retire_live_sessions(authority, session_ids, *, require_fence=False):
+def retire_live_sessions(authority, session_ids, *, require_fence=False, routes_already_retired=False):
     """Drop committed deletions from this owner's memory: routes, launch secrets, live sessions
     and their cached agents. Shared by canonical delete and the owner-run bulk prune.
     ``require_fence``: refuse ``storage_unavailable`` when the shared routing fence could not be
     written (canonical delete, whose exact retry replays the receipt and repeats this call)."""
     store = getattr(authority.runner, 'session_store', None)
     fence_error = None
-    if store is not None:
+    if store is not None and not routes_already_retired:
         store.retire_runtime_sessions(session_ids)
         # The delete transaction fenced and dropped routes in the owning store; a multiplexed
         # secondary's routes live in the launch home's shared index, so the store fences them

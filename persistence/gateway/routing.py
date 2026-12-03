@@ -59,6 +59,9 @@ BARE_BILLING_PROVIDERS: frozenset[str] = frozenset({"auto", "custom"})
 TOPIC_SCHEMA_META_KEY = "telegram_dm_topic_schema_version"
 
 
+DEFAULT_ROUTE_NAMESPACES = frozenset({"main", "default"})
+
+
 def route_namespace(session_key: Optional[str]) -> str:
     """The ``<ns>`` slot of an ``agent:<ns>:...`` routing key; ``main`` for a key outside that shape."""
     parts = str(session_key or "").split(":")

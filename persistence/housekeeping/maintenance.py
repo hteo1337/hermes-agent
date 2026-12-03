@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from datetime import timedelta
-from typing import Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Callable, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..conversation.messages import TranscriptRow
 from ..core.identity import JsonValue, SessionId
@@ -69,7 +69,7 @@ AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp"
 
 #: Keyword names the prune filters accept.
 PRUNE_FILTER_NAMES = frozenset({
-    "last_active_before", "last_active_after", "started_before", "started_after", "source", "title_like", "end_reason", "cwd_prefix",
+    "ended_before", "last_active_before", "last_active_after", "started_before", "started_after", "source", "title_like", "end_reason", "cwd_prefix",
     "min_messages", "max_messages", "model_like", "provider", "user_id", "chat_id", "chat_type", "branch_like", "min_tokens", "max_tokens",
     "min_cost", "max_cost", "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
 })
@@ -121,6 +121,7 @@ class PruneCriteria:
     include_pinned: bool = False
     lineage_tips_only: bool = False
     include_open: bool = False
+    ended_before: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,10 +141,11 @@ class PruneCandidate:
 
 @dataclass(frozen=True, slots=True)
 class PruneResult:
-    """Outcome of ``prune_sessions``: the count and the deleted ids."""
+    """Outcome of ``prune_sessions``, including artifact candidate keys for a bounded pass."""
 
     count: int
     deleted_ids: tuple[SessionId, ...] = ()
+    artifact_keys: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,8 +322,10 @@ class TreeServeFacts:
 class SessionMaintenance(Protocol):
     """Maintenance verbs on the handle's bound profile; see the module docstring for the prune selection."""
 
-    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, media_root: str) -> PruneResult:
-        """Delete the ended rows the whole-lineage selection matches, in one write: a compression ancestor is kept while any continuation after it is not selected; with ``exclude_active_write_guards`` a row under a live turn lease or compression lock is skipped (expired guards are reclaimed); a row whose ledger holds work is skipped; deleted ids are retired. Children of deleted rows are detached, never cascaded. ``criteria.include_open`` raises ``ValueError``. ``media_root`` as for ``SessionRepository.delete``."""
+    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False,
+                       media_root: str, batch_size: Optional[int] = None,
+                       routing_namespaces: Optional[frozenset[str]] = None, before_commit: Optional[Callable[[tuple[SessionId, ...]], None]] = None) -> PruneResult:
+        """Delete the ended rows the whole-lineage selection matches, in one write: a compression ancestor is kept while any continuation after it is not selected; with ``exclude_active_write_guards`` a row under a live turn lease or compression lock is skipped (expired guards are reclaimed); a row whose ledger holds work is skipped; deleted ids are retired. Children of deleted rows are detached, never cascaded. A bounded batch keeps complete lineages together, bounds tombstone writes, and returns the retired artifact candidate keys. Set routing_namespaces to limit route removal in a shared index. An optional idempotent before_commit callback runs after deletion SQL, before the transaction commits. ``criteria.include_open`` raises ``ValueError``. ``media_root`` as for ``SessionRepository.delete``."""
         ...
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:

@@ -4161,7 +4161,9 @@ def _profile_sessions_dir(launch: Optional[tuple[Path, Path]]) -> Path:
     return home / "sessions"
 
 
-def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = None) -> None:
+def _housekeeping_state_db_maintenance(
+    launch: Optional[tuple[Path, Path]] = None, *, runner=None, loop=None,
+) -> None:
     """Stale-session auto-archive plus auto-prune/VACUUM for ONE profile's state.db; both are gated
     by sessions.min_interval_hours (VACUUM additionally by its own throttles). Opens its own handle
     on the profile's store and closes it when done.
@@ -4174,6 +4176,11 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
     dir (:func:`_launch_sessions_dir`) so its override still governs its own profile."""
     from hermes_cli.config import load_config as _load_full_config
     _sess_cfg = (_load_full_config().get("sessions") or {})
+    cron_days = _sess_cfg.get("cron_retention_days")
+    if type(cron_days) is int and cron_days > 0 and runner is not None and loop is not None:
+        from gateway.session_prune import run_scheduled_cron_prune
+        future = asyncio.run_coroutine_threadsafe(run_scheduled_cron_prune(runner, cron_days), loop)
+        _housekeeping_chore("Cron session retention", future.result)
     if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)):
         return
     from gateway.session_ingress_media import native_inputs_root
@@ -4293,7 +4300,7 @@ def _start_gateway_housekeeping(
             runner,
             # Default-bound now, i.e. OUTSIDE any profile scope: this is the launch home's override.
             lambda _launch=_launch_sessions_dir(getattr(runner, "config", None)):
-                _housekeeping_state_db_maintenance(_launch))),
+                _housekeeping_state_db_maintenance(_launch, runner=runner, loop=loop))),
         # Due-gated inside: the first tick after startup runs an overdue check, not tick 60.
         # Per served profile: plugins dir, last-run marker and plugins.auto_apply are all the
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).

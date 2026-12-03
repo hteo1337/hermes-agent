@@ -114,13 +114,38 @@ def record_retired_media(holder, references):
     holder._execute_write(lambda conn: retire_media(conn, {'attachments_v1': {'media': list(references)}}, media_root=None))
 
 
-def retired_candidates(holder, kind):
+def retired_candidates(holder, kind, *, current_keys, backlog_limit):
     from ..conversation._store.media import PREFIX, SPILLOVER_PREFIX
-    with holder._read_ctx() as conn:
-        # Primary-key range, not LIKE: the common no-candidate case costs one index probe.
-        rows = conn.execute('SELECT key,value FROM state_meta WHERE key>=? AND key<?',
-                            prefix_range(PREFIX if kind == 'media' else SPILLOVER_PREFIX)).fetchall()
+    prefix = PREFIX if kind == 'media' else SPILLOVER_PREFIX
+    bounds = prefix_range(prefix)
+    # Primary-key range, not LIKE: the common no-candidate case costs one index probe.
+    scan = 'SELECT key,value FROM state_meta WHERE key>=? AND key<?'
+    if backlog_limit is None:
+        with holder._read_ctx() as conn:
+            rows = conn.execute(scan, bounds).fetchall()
+    else:
+        cursor_key = f'gateway.retired_artifact_cursor.v1.{kind}'
+        keys = json.dumps(sorted(key for key in current_keys if key.startswith(prefix)))
+        rows = holder._execute_write(
+            lambda conn: _rotate_retired_candidates(conn, scan, bounds, cursor_key, keys, backlog_limit))
     return [(key, json.loads(raw)) for key, raw in rows]
+
+
+def _rotate_retired_candidates(conn, scan, bounds, cursor_key, keys, limit):
+    current = conn.execute('SELECT key,value FROM state_meta WHERE key IN (SELECT value FROM json_each(?))',
+                           (keys,)).fetchall()
+    saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (cursor_key,)).fetchone()
+    cursor = saved[0] if saved else ''
+    scan += ' AND key NOT IN (SELECT value FROM json_each(?))'
+    order = ' ORDER BY key LIMIT ?'
+    backlog = conn.execute(scan + ' AND key>?' + order, (*bounds, keys, cursor, limit)).fetchall()
+    if saved and len(backlog) < limit:
+        backlog += conn.execute(scan + ' AND key<=?' + order,
+                                (*bounds, keys, cursor, limit - len(backlog))).fetchall()
+    if backlog:
+        # Move past held or failed candidates so other entries get a turn on the next pass.
+        conn.execute('INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)', (cursor_key, backlog[-1][0]))
+    return current + backlog
 
 
 def drop_retired_candidates(holder, keys):

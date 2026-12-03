@@ -11,6 +11,7 @@ import json
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
+from persistence.gateway.routing import DEFAULT_ROUTE_NAMESPACES, route_namespace
 from utils import atomic_json_write
 
 if TYPE_CHECKING:
@@ -106,11 +107,20 @@ def _apply_to_held_row(data: dict, mutate) -> Optional[dict]:
 class SessionPersistenceMixin:
     """SessionStore storage plumbing: storage interface handle resolution and routing-index load/save."""
 
-    def retire_runtime_sessions(self, session_ids):
+    def retire_runtime_sessions(self, session_ids, *, launch_routes_only=False):
         """Publish committed retirement; durable fences reject delayed saves."""
         with self._lock:
             targets = set(session_ids)
-            self._drop_routes_locked(self._route_keys_for_sessions_locked(targets))
+            # Snapshots captured before these entries leave memory still need filtering, even
+            # when a later save falls back to JSON without access to the SQLite fence.
+            pending = getattr(self, "_cron_retired_routes", None)
+            if pending:
+                with self._save_lock:
+                    for sid in targets & pending.keys():
+                        pending[sid] = getattr(self, "_routing_generation", 0)
+            keys = self._route_keys_for_sessions_locked(targets)
+            self._drop_routes_locked(
+                key for key in keys if not launch_routes_only or route_namespace(key) in DEFAULT_ROUTE_NAMESPACES)
             for sid in targets:
                 self._session_owner_hints.pop(sid, None)
 
@@ -128,6 +138,43 @@ class SessionPersistenceMixin:
         for key in keys:
             self._entries.pop(key, None)
             held.pop(key, None)
+
+    def _cron_owns_route(self, key):
+        return not getattr(self.config, "multiplex_profiles", False) or route_namespace(key) in DEFAULT_ROUTE_NAMESPACES
+
+    def commit_cron_prune(self, prune):
+        """Serialize rollback-safe mirror removal with both kinds of routing save."""
+        locked = False
+
+        def strip(ids):
+            nonlocal locked
+            # A routing save can own this lock while waiting for our SQLite writer.
+            # Abort this pass on contention instead of waiting in the opposite order.
+            if not locked:
+                locked = self._save_lock.acquire(blocking=False)
+                if not locked:
+                    raise RuntimeError("routing save in progress during cron retention")
+            path = self.sessions_dir / "sessions.json"
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+            except FileNotFoundError:
+                return
+            targets = set(ids)
+            kept = {key: entry for key, entry in data.items()
+                    if key.startswith("_") or not self._cron_owns_route(key) or not isinstance(entry, dict)
+                    or not isinstance(entry.get("session_id"), str)
+                    or entry["session_id"] not in targets}
+            if len(kept) != len(data):
+                atomic_json_write(path, kept, mode=0o600, fsync_dir=True)
+
+        try:
+            outcome = prune(strip)
+            if locked:
+                self._lazy("_cron_retired_routes", dict).update(dict.fromkeys(outcome.deleted_ids, float("inf")))
+            return outcome
+        finally:
+            if locked:
+                self._save_lock.release()
 
     def fence_retired_routes(self, session_ids, *, namespace, expiring=()) -> None:
         """Durably retire *session_ids* in the routing index's own database (fences + route
@@ -746,6 +793,10 @@ class SessionPersistenceMixin:
                 for key, (revision, entry_json) in fast_persisted.items():
                     if revision > generation:
                         data[key] = json.loads(entry_json)
+            pending = self._lazy("_cron_retired_routes", dict)
+            if pending:
+                data = {key: entry for key, entry in data.items()
+                        if not self._cron_owns_route(key) or generation > pending.get(entry.get("session_id"), -1)}
             db_saved = False
             store = self._routing_persistence
             if store is not None:
@@ -771,6 +822,9 @@ class SessionPersistenceMixin:
                         "gateway.session: sessions.json mirror save failed after state.db commit: "
                         "%s", exc)
             self._persisted_routing_generation = generation
+            for sid, retired_at_generation in list(pending.items()):
+                if generation > retired_at_generation:
+                    del pending[sid]
             # This rewrite supersedes fast records at or below its generation; newer ones stay for
             # the next delayed full writer.
             if fast_persisted:
@@ -811,6 +865,9 @@ class SessionPersistenceMixin:
             try:
                 with self._lazy("_save_lock", threading.Lock):
                     if getattr(self, "_persisted_routing_generation", 0) >= revision:
+                        return
+                    pending = getattr(self, "_cron_retired_routes", {})
+                    if pending and self._cron_owns_route(session_key) and revision <= pending.get(serialized.get("session_id"), -1):
                         return
                     fast_persisted = self._lazy("_fast_persisted_entries", dict)
                     persisted = fast_persisted.get(session_key)

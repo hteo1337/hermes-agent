@@ -11,7 +11,7 @@ PREFIX = 'gateway.media.retired.v1.'
 SPILLOVER_PREFIX = 'gateway.spillover.retired.v1.'
 
 
-def retire_media(conn, payload, request_id='', *, media_root):
+def retire_media(conn, payload, request_id='', *, media_root, artifact_keys=None):
     from session_rules.media import admission_media_references, hosted_document_references
     hosted = hosted_document_references(request_id, payload, media_root) if media_root is not None else []
     references = [*admission_media_references(payload), *hosted,
@@ -19,11 +19,13 @@ def retire_media(conn, payload, request_id='', *, media_root):
     for reference in references:
         # A stored payload can name a path with a lone surrogate; a strict encode would abort the delete.
         key = PREFIX + hashlib.sha256(reference['path'].encode('utf-8', 'surrogatepass')).hexdigest()
+        if artifact_keys is not None:
+            artifact_keys.add(key)
         conn.execute('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)',
                      (key, json.dumps(reference)))
 
 
-def retire_spillover(conn, session_ids):
+def retire_spillover(conn, session_ids, *, artifact_keys=None):
     """Record the archives (spillover and prune originals) the doomed sessions' messages point at, inside
     the delete transaction (the pointers vanish with the rows), as durable candidates (#126351)."""
     from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
@@ -33,5 +35,8 @@ def retire_spillover(conn, session_ids):
         for content, api_content in conn.execute(
                 f"SELECT content, api_content FROM messages WHERE session_id IN ({_placeholders(chunk)})"
                 f" AND {SPILLOVER_SQL_FILTER}", chunk).fetchall():
-            conn.executemany('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)',
-                             [(SPILLOVER_PREFIX + n, json.dumps(n)) for n in retirement_candidates_in_text(content, api_content)])
+            rows = [(SPILLOVER_PREFIX + name, json.dumps(name))
+                    for name in retirement_candidates_in_text(content, api_content)]
+            if artifact_keys is not None:
+                artifact_keys.update(key for key, _value in rows)
+            conn.executemany('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)', rows)
