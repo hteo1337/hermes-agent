@@ -1,0 +1,213 @@
+"""Cron retention through the live housekeeping entry point with a real SQLite store."""
+
+import asyncio
+import inspect
+import json
+import os
+import time
+from datetime import datetime, timezone, UTC
+from types import SimpleNamespace
+
+import pytest
+
+from gateway.config import GatewayConfig, Platform
+from gateway.run import _housekeeping_state_db_maintenance
+from gateway.session import SessionEntry, SessionSource, SessionStore
+from persistence.authority.vocabulary import RETRY_HORIZON_S
+from persistence.sqlite.conversation._store.retirement import RETIRED_PREFIX
+from persistence.conversation.sessions import NewSession
+from persistence.sqlite.conversation._store.terminal import WORKER_PREFIX
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_seed import seed_messages
+from tools.tool_result_storage import _build_persisted_message
+
+POLICY_PREFIX = 'gateway.local_policy.v1:'
+DAY = 86400
+
+
+def route(sid):
+    return 'agent:main:telegram:dm:456' if sid == 'telegram-fallback' else f'agent:main:local:{sid}'
+
+
+@pytest.fixture
+def owner(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    (tmp_path / 'config.yaml').write_text('sessions:\n  cron_retention_days: 1\n')
+    sessions_dir = tmp_path / 'sessions'
+    sessions_dir.mkdir(exist_ok=True)
+    with open_persistence(profile_scope(), eager=True) as store:
+        routes = SessionStore(sessions_dir, GatewayConfig())
+        runner = SimpleNamespace(session_store=routes)
+        runner.session_authority = SimpleNamespace(
+            persistence=store, runner=runner, profile_id=str(tmp_path), sessions={},
+            instance_id='test', epoch=1,
+        )
+        try:
+            yield runner, store, sessions_dir
+        finally:
+            routes.close_all_db_handles()
+
+
+def seed(store, sid, *, source='cron', ended_days=9, active_days=10,
+         end_reason='finished', parent=None, pinned=False):
+    holder = raw_holder(store)
+    now = time.time()
+    store.sessions.create(NewSession(sid, source))
+    holder._execute_write(lambda conn: conn.execute(
+        'UPDATE sessions SET started_at=?, last_activity_at=?, ended_at=?, end_reason=?, '
+        'parent_session_id=?, pinned=? WHERE id=?',
+        (now - 20 * DAY, now - active_days * DAY,
+         None if ended_days is None else now - ended_days * DAY,
+         None if ended_days is None else end_reason, parent, pinned, sid),
+    ))
+    store.state_meta.set(POLICY_PREFIX + sid, json.dumps(
+        {'session_id': sid, 'entry': {'session_id': sid}, 'lineage': [sid]}))
+
+
+async def tick(runner):
+    kwargs = {}
+    if 'runner' in inspect.signature(_housekeeping_state_db_maintenance).parameters:
+        kwargs = {'runner': runner, 'loop': asyncio.get_running_loop()}
+    await asyncio.to_thread(_housekeeping_state_db_maintenance, **kwargs)
+
+
+def write_mirror(sessions_dir, *ids):
+    path = sessions_dir / 'sessions.json'
+    now = datetime.now(UTC)
+    entries = {'_README': 'test mirror'}
+    for sid in ids:
+        origin = SessionSource(platform=Platform.TELEGRAM, chat_id='456') if sid == 'telegram-fallback' else None
+        key = route(sid)
+        entries[key] = SessionEntry(key, sid, now, now, origin=origin,
+                                    platform=origin.platform if origin else Platform.LOCAL).to_dict()
+    path.write_text(json.dumps(entries))
+    return path
+
+
+@pytest.mark.asyncio
+async def test_live_cron_retention_and_restart(owner):
+    runner, store, sessions_dir = owner
+    seed(store, 'old')
+    seed(store, 'recent-end', ended_days=2)
+    seed(store, 'recent-activity', active_days=3)
+    seed(store, 'open', ended_days=None)
+    seed(store, 'other', source='telegram')
+    seed(store, 'pinned', pinned=True)
+    seed(store, 'busy')
+    seed(store, 'guarded')
+    assert store.coordination.try_acquire_turn_lease(
+        session_id='guarded', holder=f'pid={os.getpid()}:turn=retention-test', ttl_seconds=300)
+    store.state_meta.set('goal:busy', '{"status":"active"}')
+    seed(store, 'compression-parent', end_reason='compression', pinned=True)
+    seed(store, 'compression-child', parent='compression-parent')
+    mirror = write_mirror(sessions_dir, 'old', 'telegram-fallback')
+    spill_dir = store.scope.profile_dir / 'cache' / 'spillover'
+    spill_dir.mkdir(parents=True, exist_ok=True)
+    shared, exclusive = spill_dir / 'shared.txt', spill_dir / 'exclusive.txt'
+    for path in (shared, exclusive):
+        path.write_text('tool result')
+        pointer = _build_persisted_message(preview='preview', has_more=True, original_size=150000, file_path=str(path))
+        recipients = ('old', 'other') if path == shared else ('old',)
+        for sid in recipients:
+            seed_messages(store, sid, {'role': 'tool', 'content': pointer, 'timestamp': time.time() - 10 * DAY})
+    transcript = sessions_dir / 'old.jsonl'
+    transcript.write_text('{"role":"user","content":"old transcript"}\n')
+
+    # A running gateway already has the route and can have an in-flight save of it.
+    routes = runner.session_store
+    old_entry = SessionEntry.from_dict(json.loads(mirror.read_text())[route('old')])
+    fallback = SessionEntry.from_dict(json.loads(mirror.read_text())[route('telegram-fallback')])
+    store.routing.upsert_routing_entry(route('old'), json.dumps(old_entry.to_dict()),
+                                       routing_scope=routes._routing_scope())
+    routes._entries = {route('old'): old_entry, route('telegram-fallback'): fallback}
+    routes._loaded = True
+    with routes._lock:
+        delayed = routes._snapshot_routing_locked()
+
+    await tick(runner)
+    assert store.sessions.get('old') is None
+    assert store.state_meta.get(POLICY_PREFIX + 'old') is None
+    assert store.state_meta.get(RETIRED_PREFIX + 'old')
+    assert not transcript.exists()
+    assert shared.exists() and not exclusive.exists()
+    assert route('old') not in store.routing.load_routing_entries(routing_scope=routes._routing_scope())
+    assert route('old') not in routes._entries
+    assert route('old') not in json.loads(mirror.read_text())
+    for kept in ('recent-end', 'recent-activity', 'open', 'other', 'pinned', 'busy', 'guarded',
+                 'compression-parent', 'compression-child'):
+        assert store.sessions.get(kept) is not None, kept
+        assert store.state_meta.get(POLICY_PREFIX + kept), kept
+
+    # A stale full snapshot must not reintroduce the route even using the JSON fallback.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(routes, '_db_pinned', None)
+        routes._persist_routing_data(*delayed)
+    assert set(json.loads(mirror.read_text())) == {'_README', route('telegram-fallback')}
+
+    # Age that real sweep fence out and let the next live pass reclaim it.
+    store.state_meta.set(RETIRED_PREFIX + 'old', json.dumps(
+        {'retired_at': time.time() - RETRY_HORIZON_S - DAY, 'expires': True, 'own': True}))
+    await tick(runner)
+    assert store.state_meta.get(RETIRED_PREFIX + 'old') is None
+    restarted = SessionStore(sessions_dir, GatewayConfig())
+    try:
+        restarted._ensure_loaded()
+        assert set(restarted._entries) == {route('telegram-fallback')}
+        entry = restarted._entries[route('telegram-fallback')]
+        assert entry.session_id == 'telegram-fallback' and entry.platform == Platform.TELEGRAM
+    finally:
+        restarted.close_all_db_handles()
+    print('sessions: 10 -> 9; local policies: 10 -> 9; expired old fence: 1 -> 0; restart routes: telegram-fallback')
+
+
+@pytest.mark.asyncio
+async def test_cron_retention_bounds_prune_and_tombstones(owner, monkeypatch):
+    from gateway import session_prune
+
+    runner, store, _ = owner
+    monkeypatch.setattr(session_prune, 'CRON_PRUNE_BATCH_SIZE', 2)
+    for i in range(5):
+        seed(store, f'cron-{i}')
+        store.state_meta.set(WORKER_PREFIX + str(i), json.dumps(
+            {'retired_at': time.time() - RETRY_HORIZON_S - DAY}))
+    await tick(runner)
+    assert sum(store.sessions.get(f'cron-{i}') is not None for i in range(5)) == 3
+    assert sum(store.state_meta.get(WORKER_PREFIX + str(i)) is not None for i in range(5)) == 3
+
+
+@pytest.mark.asyncio
+async def test_mirror_failure_aborts_prune_and_cleanup_failure_retires_runtime(owner, monkeypatch, caplog):
+    import session_retention
+
+    runner, store, sessions_dir = owner
+    seed(store, 'old')
+    mirror = write_mirror(sessions_dir, 'old')
+    entry = SessionEntry.from_dict(json.loads(mirror.read_text())[route('old')])
+    runner.session_store._entries[route('old')] = entry
+    authority = runner.session_authority
+    authority.retired_routes = {'old': route('old')}
+    authority.retired_local = set()
+    authority._local_prefill = {'old': object()}
+    mirror.write_text('invalid JSON')
+    with caplog.at_level('DEBUG', logger='gateway.run'):
+        await tick(runner)
+    assert 'Cron session retention error' in caplog.text
+    assert store.sessions.get('old') is not None
+    assert store.state_meta.get(POLICY_PREFIX + 'old')
+    write_mirror(sessions_dir, 'old')
+    transcript = sessions_dir / 'old.jsonl'
+    transcript.touch()
+
+    def fail(*args):
+        raise OSError('media unavailable')
+
+    monkeypatch.setattr(session_retention, 'collect_retired_media', fail)
+    with caplog.at_level('DEBUG', logger='gateway.run'):
+        await tick(runner)
+    assert 'media unavailable' in caplog.text
+    assert store.sessions.get('old') is None
+    assert route('old') not in runner.session_store._entries
+    assert route('old') not in json.loads(mirror.read_text())
+    assert not transcript.exists()
+    assert not authority.retired_routes and not authority._local_prefill

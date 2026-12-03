@@ -1,8 +1,8 @@
-# TH1-2663 STATUS
-- Security lane · dispatch/TH1-2663 · PR hteo1337/hermes-agent#8 · code head 19ad7e56c74 · ready for Teo's merge.
-- Done: kernel ITIMER_REAL startup deadline with atomic READY commit across launchd/systemd/s6/standalone ensure; legacy inline units armed in hermes_bootstrap and refreshed within the ensure deadline; systemd TimeoutStartSec = max(ceiling, fallback) + 60 s.
-- Verification on 19ad7e56c74: 62-file suite 802 passed / 9 failed / 106 skipped (7 also fail on base 5a21c09f8d3, 2 worktree-only and pass from a standalone clone); fixtures a/b/c rc=0, 0 leftover labels.
-- Review: gpt-6.2-sol, full review plus four confirmation rounds; final APPROVE (thread 01a23ca5).
-- CI: no runners on the fork (unavailable).
-- Next: Teo merges; then rollout check of WSL systemd TimeoutStartUSec and activation/retry, and retire this worktree and branch.
-- Follow-up: standalone reaper and PID-contract scope to be tracked as its own issue.
+# TH1-2664 status
+- Branch `dispatch/TH1-2664` is based on `c8e9e672b09`. The implementation and tests are in the worktree for the lead's commit.
+- Opt in with `sessions.cron_retention_days: 7`. The hourly pass has a seven-day minimum and deletes up to 128 complete eligible cron session rows.
+- The worker commits session and policy retirement after removing targeted mirror routes. The owner retires live state before artifact cleanup.
+- Temporary-home housekeeping reduced sessions and local policies from 10 to 9 each. After expiry, the modified and base importers kept the Telegram fallback route and did not revive the deleted route.
+- Verification gave 769 passes, one skip, and five sandbox blocks reproduced on base across 66 files. Another 21 prune and CLI checks passed. The new regression fails on base as expected.
+- See `DESIGN-TH1-2664.md` for the supported profiles, previous-release source comparison, and filesystem crash limits.
+- Lead handoff covers the commit, review, and rollout.

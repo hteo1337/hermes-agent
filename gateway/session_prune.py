@@ -88,3 +88,58 @@ async def _apply(authority, filters, never_active):
         raise
     retire_live_sessions(authority, list(outcome.deleted_ids))
     return {'deleted': outcome.count}
+
+
+CRON_PRUNE_BATCH_SIZE = 128
+
+
+async def run_scheduled_cron_prune(runner, days):
+    """Run on the owner loop; the bounded database write and artifact cleanup run off-loop."""
+    import time
+    from hermes_constants import get_hermes_home, profile_name_for_home
+    from gateway.session_authorities import authority_for_home
+    from gateway.session_ingress_media import native_inputs_root
+    from gateway.session_mutations import retire_live_sessions
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_runtime_workers import track_mutation
+    from persistence.authority.vocabulary import RETRY_HORIZON_S
+    from persistence.housekeeping.maintenance import PruneCriteria
+    from session_retention import after_sessions_removed
+
+    authority = authority_for_home(runner, get_hermes_home())
+    if authority is None or getattr(authority, 'retiring', False) or getattr(runner, '_draining', False):
+        return
+    store = authority_persistence(authority)
+    routes = runner.session_store
+    routing_store = routes._routing_persistence
+    # The route and session retirement must share one SQLite commit. A multiplexed
+    # secondary has a separate owner DB and cannot participate in this transaction.
+    if routing_store is None or routing_store.scope != store.scope:
+        return
+
+    shared_index = getattr(routes.config, 'multiplex_profiles', False)
+    if shared_index and profile_name_for_home(store.scope.profile_dir) not in (None, 'default'):
+        return  # A named launch can also use its named namespace in legacy routes.
+
+    cutoff = time.time() - max(days * 86400, RETRY_HORIZON_S)
+    media_root = str(native_inputs_root())
+
+    def prune(strip_mirror):
+        return store.maintenance.prune_sessions(
+            older_than_days=None, source='cron',
+            criteria=PruneCriteria(last_active_before=cutoff, ended_before=cutoff),
+            exclude_active_write_guards=True, media_root=media_root,
+            batch_size=CRON_PRUNE_BATCH_SIZE, routing_namespace='main' if shared_index else None,
+            before_commit=strip_mirror)
+
+    async def apply():
+        outcome = await asyncio.to_thread(routes.commit_cron_prune, prune)
+        if outcome.deleted_ids:
+            routes.retire_runtime_sessions(outcome.deleted_ids, launch_routes_only=shared_index)
+            retire_live_sessions(authority, outcome.deleted_ids, routes_already_retired=True)
+            logging.getLogger(__name__).info("Cron retention pruned %d ended sessions", outcome.count)
+        await asyncio.to_thread(
+            after_sessions_removed, store, store.scope.profile_dir, outcome.deleted_ids,
+            reason='prune', sessions_dir=routes.sessions_dir)
+
+    await asyncio.shield(track_mutation(authority, apply()))
