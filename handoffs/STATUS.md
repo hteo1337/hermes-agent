@@ -1,8 +1,8 @@
-# TH1-2663 STATUS
-- Security lane · dispatch/TH1-2663 · PR hteo1337/hermes-agent#8 · code head 19ad7e56c74 · ready for Teo's merge.
-- Done: kernel ITIMER_REAL startup deadline with atomic READY commit across launchd/systemd/s6/standalone ensure; legacy inline units armed in hermes_bootstrap and refreshed within the ensure deadline; systemd TimeoutStartSec = max(ceiling, fallback) + 60 s.
-- Verification on 19ad7e56c74: 62-file suite 802 passed / 9 failed / 106 skipped (7 also fail on base 5a21c09f8d3, 2 worktree-only and pass from a standalone clone); fixtures a/b/c rc=0, 0 leftover labels.
-- Review: gpt-6.2-sol, full review plus four confirmation rounds; final APPROVE (thread 01a23ca5).
-- CI: no runners on the fork (unavailable).
-- Next: Teo merges; then rollout check of WSL systemd TimeoutStartUSec and activation/retry, and retire this worktree and branch.
-- Follow-up: standalone reaper and PID-contract scope to be tracked as its own issue.
+# TH1-2664 status
+- Round 1 fixes are in the `dispatch/TH1-2664` worktree on `68031271adf` for PR #9. The lead owns the commit and review follow-up.
+- Legacy same-key resets stay whole. Multiplex retirement strips both default aliases from runtime, SQLite, and the mirror, and the current importer fences both.
+- Round 2 retries bounded artifact cleanup on empty cron ticks and persists a cursor per queue so held media cannot starve the backlog. Both regressions reproduced on `dc48cc4abc3`. Manual prune still preserves transcripts on media failure.
+- All four regressions fail on the original HEAD and pass in the fixed related run. The manual failure regression also passes on the pre-feature base.
+- The multiplex probe retired the legacy alias and reclaimed its fence. Both fixed and base cold starts loaded only the Telegram fallback route.
+- Related runs reported 799 and 28 passes, one skip, and five known sandbox failures (four loopback binds and one guarded child kill). All 12 cron and idle-task checks passed in a serial rerun with retries disabled.
+- Verification commands and output are under `.th1-2664-scratch/round1-*`. The design and operating limits are in `DESIGN-TH1-2664.md`.

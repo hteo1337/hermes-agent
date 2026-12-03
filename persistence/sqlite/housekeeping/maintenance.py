@@ -12,7 +12,7 @@ import os
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
@@ -22,8 +22,9 @@ from persistence.housekeeping.maintenance import (
 )
 
 from .._backend import SQLiteStore, register_repository, translated
+from .._schema_ddl import _RESET_CHILD_SQL
 from ..conversation._store.core import _delete_unreferenced_system_prompts
-from ..conversation._store.retirement import retire_prunable
+from ..conversation._store.retirement import retire_prunable, select_prunable_batch
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
 from ..conversation._store.sql_common import _non_continuation_child_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
@@ -81,6 +82,7 @@ _PRUNE_FILTERS = (
         [_LAST_ACTIVE_SQL + " < ?",
          "(COALESCE(s.end_reason, '') != 'startup_orphan_reap' OR s.ended_at < ?)"],
         [v, v])),
+    ("ended_before", "notnone", _one("s.ended_at < ?")),
     ("last_active_after", "notnone", _one(_LAST_ACTIVE_SQL + " >= ?")),
     ("started_before", "notnone", _one("s.started_at < ?")),
     ("started_after", "notnone", _one("s.started_at >= ?")),
@@ -237,22 +239,36 @@ class SQLiteSessionMaintenance(SessionPortability):
 
     def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *,
                        criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False,
-                       media_root: str) -> PruneResult:
+                       media_root: str, batch_size: Optional[int] = None,
+                       routing_namespaces: Optional[frozenset[str]] = None, before_commit: Optional[Callable[[tuple[SessionId, ...]], None]] = None) -> PruneResult:
         filters = asdict(criteria)
         if filters.get("include_open"):
             # Deletion is not reversible, so the ended-session guard is structural here: the
             # archive-only escape hatch must never reach the delete path.
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
-        where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
+        where, where_params = _prune_where(
+            older_than_days, source, filters, whole_lineages=batch_size is None)
         def _do(conn):
             cursor = conn.execute(f"SELECT s.id FROM sessions s WHERE {where}", where_params)
             session_ids = {row["id"] for row in cursor.fetchall()}
-            if exclude_active_write_guards:
+            conversations = None
+            if batch_size is not None:
+                edges = conn.execute(
+                    "SELECT p.id, c.id FROM sessions c JOIN sessions p ON p.id = c.parent_session_id"
+                    f" WHERE ({_CONTINUATION_EDGE_SQL})"
+                    f" OR ({_RESET_CHILD_SQL.format(a='c')})")
+                session_ids, conversations = select_prunable_batch(
+                    conn, session_ids, edges, batch_size,
+                    guarded=lambda ids: exclude_active_write_guards and _guarded_ids(holder, conn, ids))
+            elif exclude_active_write_guards:
                 session_ids -= _guarded_ids(holder, conn, session_ids)
-            session_ids = retire_prunable(conn, sorted(session_ids), media_root=media_root)
-            prune_retired_tombstones(conn)  # every prune pass also reclaims expired deletion tombstones
+            artifact_keys = set() if batch_size is not None else None
+            session_ids = retire_prunable(
+                conn, sorted(session_ids), media_root=media_root, conversations=conversations,
+                namespaces=routing_namespaces, artifact_keys=artifact_keys)
+            prune_retired_tombstones(conn, limit=batch_size)
             if not session_ids:
-                return []
+                return [], frozenset()
             # Batched: a cron-heavy store prunes tens of thousands of ids in one call.
             for chunk in _id_chunks(session_ids):
                 ph = _placeholders(chunk)
@@ -260,11 +276,14 @@ class SQLiteSessionMaintenance(SessionPortability):
                 conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
                 conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
             _delete_unreferenced_system_prompts(conn)
-            return session_ids
+            if before_commit is not None:
+                before_commit(tuple(SessionId(sid) for sid in session_ids))
+            return session_ids, frozenset(artifact_keys or ())
         with translated():
             holder = self._store.holder()
-            removed_ids = holder._execute_write(_do)
-        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
+            removed_ids, artifact_keys = holder._execute_write(_do)
+        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids),
+                           artifact_keys=artifact_keys)
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - 86400

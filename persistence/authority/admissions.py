@@ -399,6 +399,7 @@ class AdmissionRepository(Protocol):
         """The ``attachments_v1`` and ``native_text_v1`` media lists of terminal admissions, one list per row."""
         ...
 
-    def retired_candidates(self, kind: Literal['media', 'spillover']) -> list[tuple[str, Any]]:
-        """``(key, decoded value)`` of the durable retirement candidates of ``kind`` in key order."""
+    def retired_candidates(self, kind: Literal['media', 'spillover'], *,
+                           current_keys: frozenset[str] = frozenset(), backlog_limit: int | None = None) -> list[tuple[str, Any]]:
+        """Candidates of this kind, or the current keys plus up to backlog_limit other candidates in key order."""
         ...
