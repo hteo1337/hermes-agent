@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import signal
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,13 +41,15 @@ def _script(monkeypatch, verdicts):
 
 def test_unpinned_ensure_does_not_replace_an_incompatible_owner(home, monkeypatch):
     stopped = []
-    _script(monkeypatch, [GatewayDiscovery("incompatible", reason_code="runtime_protocol")])
+    monkeypatch.setattr(replace, "verify_local_owner", lambda control, payload: (_PIN.pid, _PIN.start_time))
+    _script(monkeypatch, [runtime._endpoint(_owner_payload(home, _PIN.pid, _PIN.start_time), home)])
     monkeypatch.setattr(replace, "replace_incompatible_owner",
                         lambda h, **kwargs: stopped.append(h) or "owner_did_not_exit")
 
     result = runtime.ensure_gateway_runtime(home, timeout=5)
 
     assert (result.state, result.reason_code) == ("incompatible", "runtime_protocol")
+    assert "hermes gateway attach --recover" in result.detail
     assert stopped == []
 
 
@@ -74,6 +78,7 @@ def test_pinned_ensure_refuses_a_different_owner(home, monkeypatch, changes_duri
 
 def test_ensure_replaces_an_incompatible_owner_of_this_home(home, monkeypatch):
     stopped = []
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
     _script(monkeypatch, [_OLDER, GatewayDiscovery("absent"), _ready(home)])
     from gateway import status
     monkeypatch.setattr(replace, "_identify", lambda h, timeout: (
@@ -138,6 +143,70 @@ def _owner_payload(home: Path, pid: int, start_time):
     # MAIN's identify: no runtime_protocol, kind/pid/start_time/hermes_home from its pid record.
     return {"protocol": 1, "kind": "hermes-gateway", "pid": pid, "start_time": start_time,
             "hermes_home": str(home), "supervisor": "manual"}
+
+
+@pytest.fixture
+def pinned_owner(home, monkeypatch):
+    from gateway import status
+    monkeypatch.setattr(replace, "_identify", lambda h, timeout: (
+        home, _owner_payload(home, _PIN.pid, _PIN.start_time)))
+    monkeypatch.setattr(replace, "_install_root", lambda: home)
+    monkeypatch.setattr(status, "_pid_exists", lambda pid: True)
+    return status
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("recycled", [False, True])
+def test_pidfd_stop_verifies_after_open_and_signals_through_descriptor(home, pinned_owner, monkeypatch, recycled):
+    events = []
+    start_time = _PIN.start_time
+
+    def open_pidfd(pid):
+        nonlocal start_time
+        events.append(("open", pid))
+        start_time += int(recycled)
+        return 42
+
+    def read_start_time(pid):
+        events.append(("verify", pid))
+        return start_time
+
+    monkeypatch.setattr(os, "pidfd_open", open_pidfd, raising=False)
+    monkeypatch.setattr(signal, "pidfd_send_signal",
+                        lambda fd, sig: events.append(("signal", fd, sig)), raising=False)
+    close = os.close
+    monkeypatch.setattr(os, "close", lambda fd: events.append(("close", fd)) if fd == 42 else close(fd))
+    monkeypatch.setattr(pinned_owner, "get_process_start_time", read_start_time)
+    monkeypatch.setattr(pinned_owner, "terminate_pid", lambda *args, **kwargs: pytest.fail("numeric PID stop"))
+    waits = iter([False, True])
+    monkeypatch.setattr(replace, "_wait_gone", lambda pid, seconds: next(waits))
+
+    refusal = replace.replace_incompatible_owner(home, deadline=time.monotonic() + 15, expected_owner=_PIN)
+
+    signals = [] if recycled else [("signal", 42, signal.SIGTERM), ("signal", 42, signal.SIGKILL)]
+    assert refusal == ("owner_changed" if recycled else None)
+    assert events == [("verify", _PIN.pid), ("open", _PIN.pid), ("verify", _PIN.pid), *signals, ("close", 42)]
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_numeric_pid_stop_refuses_force_after_identity_changes(home, pinned_owner, monkeypatch):
+    start_time = _PIN.start_time
+    signals = []
+
+    def kill(pid, sig):
+        nonlocal start_time
+        signals.append((pid, sig))
+        start_time += 1
+
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    monkeypatch.setattr(pinned_owner, "_get_process_start_time", lambda pid: start_time)
+    monkeypatch.setattr(os, "kill", kill)
+    monkeypatch.setattr(replace, "_wait_gone", lambda pid, seconds: False)
+
+    refusal = replace.replace_incompatible_owner(home, deadline=time.monotonic() + 15, expected_owner=_PIN)
+
+    assert refusal == "owner_changed"
+    assert signals == [(_PIN.pid, signal.SIGTERM)]
 
 
 @pytest.fixture

@@ -257,7 +257,7 @@ export async function ensureLocalGateway(
     payload = parseGatewayEnsureOutput(result)
   }
 
-  const stale = !olderOwner && restartStale && result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
+  const stale = restartStale && result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
 
   // Attaching would pin a stale owner (503 "Restart required" forever): replace it once, then
   // take whatever answers the re-ensure.

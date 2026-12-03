@@ -1,9 +1,9 @@
 # TH1-3142 STATUS
-- Implemented on `dispatch/TH1-3142` at base `c8e9e672b09`. The lead owns the commit and review.
-- Plain ensure returns the stop remedy for an older runtime. Pinned ensure checks the published PID and start time again before stopping. Desktop pins only its initial older-runtime retry and polls unpinned after a guarded restart.
-- Caller audit found no other production invoker of the ensure subcommand that needed automatic replacement. Explicit CLI `gateway attach --recover` retains replacement by passing its discovery pin. Internal chat, TUI, service setup and web callers remain unpinned.
-- Python related suites had 190 pass, 5 fail, 43 skip. The same 5 fail on base. The new unpinned regression fails on base because it attempts a stop. Focused Python had 18 pass, 4 skip. A parallel cold-start timeout passed on the isolated rerun and the final two-worker suite.
-- Desktop related suites had 48 pass, 14 fail, 1 skip. The same 14 fail on base with socket listen denied. Both new regressions and Electron type checking passed.
-- The real CLI socket-pair probe recorded zero stops for unpinned and stale-pin calls and one SIGTERM for the matching pin. Native socket bind was denied. Commands and output are in [TH1-3142-probe.md](TH1-3142-probe.md).
-- Logs and launch commands are in `.th1-3142-scratch`. Network-denied dependency installation used a copy of the supplied frozen environment and an offline editable install. The Python runner wrapper relocates scratch space and tolerates denied process enumeration.
-- Next for the lead is a native-socket run on a host that allows binds, followed by review and commit.
+- Round 1 implemented on `dispatch/TH1-3142` at `4dfb38fec89`. The lead owns the commit and review.
+- Pinned ensure and explicit attach recovery share the stop helper. Linux verifies after opening a pidfd and uses it for both signals. Numeric-PID stops recheck before each signal, including Windows' fallback after a missing taskkill. The residual race is documented in gateway internals.
+- The unpinned older-runtime verdict names `hermes gateway attach --recover` and leaves the owner running. Desktop checks for stale code after either ensure path, pins the guarded restart, and polls with plain ensure.
+- Focused Python passed 11 tests (4 Linux skips). Focused Desktop passed 3 tests. The new Python and Desktop regressions failed on the starting revision. Electron type checking and `git diff --check` passed.
+- The related Python run passed 278 tests, failed 6 and skipped 53 with the existing scratch runner. The same six failures reproduced at `4dfb38fec89`. The unmodified runner could not launch tests because process enumeration was denied.
+- The related Desktop run passed 49 tests, failed 14 and skipped 1 with the same config loader and timeout as the prior sandbox run. The same 14 socket-listen failures reproduced at `4dfb38fec89`. The default config loader was blocked writing to the shared dependency directory.
+- The isolated CLI probes saw zero stops for unpinned and mismatched-pin requests, and one SIGTERM each for matching-pin ensure and `attach --recover`. Both replacement probes stopped at the shimmed service manager without starting a gateway.
+- Logs are under `.th1-3142-scratch/fix1-*.log`. The lead can run native socket and Windows/Linux kernel checks on unrestricted hosts before review and commit.

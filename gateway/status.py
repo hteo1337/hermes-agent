@@ -433,6 +433,10 @@ def terminate_pid(
             check=False,
         )
     except FileNotFoundError:
+        # taskkill lookup can take time. Recheck before falling back to a numeric-PID signal.
+        current_start_time = _get_process_start_time(pid)
+        if current_start_time is None or not _start_times_agree(current_start_time, expected_start_time):
+            raise OSError(f"refusing to force-kill PID {pid}; process identity changed")
         os.kill(pid, signal.SIGTERM)
         return
     if result.returncode != 0:

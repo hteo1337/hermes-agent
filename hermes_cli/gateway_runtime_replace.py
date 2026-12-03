@@ -13,7 +13,9 @@ Refused, never stopped:
 """
 from __future__ import annotations
 
+import errno
 import os
+import signal
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +24,7 @@ from typing import Any
 # Graceful drain before the guarded force kill; an idle old gateway exits in well under a second.
 _GRACEFUL_STOP_SECONDS = 10.0
 _FORCED_STOP_SECONDS = 5.0
+OLDER_OWNER_DETAIL = "an older Hermes gateway owns this profile; run: hermes gateway attach --recover"
 
 # One line each, short enough for the TUI's activity row after its "gateway incompatible: " prefix.
 REFUSAL_DETAIL = {
@@ -139,6 +142,17 @@ def _wait_gone(pid: int, seconds: float) -> bool:
     return True
 
 
+def _open_pidfd(pid: int) -> int | None:
+    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+        return None
+    try:
+        return os.pidfd_open(pid)
+    except OSError as exc:
+        if exc.errno != errno.ENOSYS:
+            raise
+        return None
+
+
 def replace_incompatible_owner(home: Path, *, deadline: float, expected_owner: GatewayOwnerIdentity) -> str | None:
     """Stop the older-Hermes gateway answering for *home*; None once it is gone, else a refusal code
     (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that."""
@@ -160,19 +174,35 @@ def replace_incompatible_owner(home: Path, *, deadline: float, expected_owner: G
     recorded = payload.get("start_time")
     if type(recorded) is not int or GatewayOwnerIdentity(pid, recorded) != expected_owner:
         return "owner_changed"
-    _write_planned_stop(control, pid, start_time, strict=True)
     graceful = min(_GRACEFUL_STOP_SECONDS, max(deadline - time.monotonic() - _FORCED_STOP_SECONDS, 1.0))
+    pidfd = None
     try:
-        if os.name != "nt":
-            # Windows has no SIGTERM for an asyncio loop: the marker watcher IS its graceful stop.
+        pidfd = _open_pidfd(pid)
+        if pidfd is not None and get_process_start_time(pid) != expected_owner.start_time:
+            return "owner_changed"
+        _write_planned_stop(control, pid, start_time, strict=True)
+        if pidfd is not None:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        elif os.name != "nt":
+            # Numeric-PID delivery still has a small reuse window after this check.
             if get_process_start_time(pid) != start_time:
                 return "owner_changed"
             terminate_pid(pid, expected_start_time=start_time)
+        # On Windows the marker watcher handles the graceful stop.
         if _wait_gone(pid, graceful):
             return None
-        terminate_pid(pid, force=True, expected_start_time=start_time)
+        if pidfd is not None:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        else:
+            # The numeric-PID race also applies to escalation, including taskkill on Windows.
+            if get_process_start_time(pid) != start_time:
+                return "owner_changed"
+            terminate_pid(pid, force=True, expected_start_time=start_time)
     except ProcessLookupError:
         return None
-    except (PermissionError, OSError):
+    except OSError:
         return "owner_did_not_exit" if not _wait_gone(pid, 0) else None
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
     return None if _wait_gone(pid, _FORCED_STOP_SECONDS) else "owner_did_not_exit"

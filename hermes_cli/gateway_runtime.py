@@ -116,13 +116,13 @@ def _endpoint(payload: dict, home: Path, control_home: Path | None = None) -> Ga
     if starting_owner and control_home is None:
         return GatewayDiscovery("starting")
     if (type(protocol) is not int or protocol != 1) and not starting_owner:
-        from hermes_cli.gateway_runtime_replace import REFUSAL_DETAIL, observed_older_owner
+        from hermes_cli.gateway_runtime_replace import OLDER_OWNER_DETAIL, REFUSAL_DETAIL, observed_older_owner
         owner = observed_older_owner(control_home or home, payload)
         if isinstance(owner, str):
             return GatewayDiscovery("incompatible", reason_code="runtime_protocol",
                                     detail=REFUSAL_DETAIL.get(owner, REFUSAL_DETAIL["owner_unverified"]))
         return GatewayDiscovery("incompatible", reason_code="runtime_protocol",
-                                detail=REFUSAL_DETAIL["owner_unreachable"], older_owner=owner)
+                                detail=OLDER_OWNER_DETAIL, older_owner=owner)
     profiles = payload.get("served_profiles")
     if not isinstance(profiles, list):
         return GatewayDiscovery("inaccessible", reason_code="profile_mismatch")

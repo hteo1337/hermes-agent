@@ -227,6 +227,25 @@ test('initial ensure retries an older runtime with the identity it observed', as
   expect(run.mock.calls).toEqual([[], [olderOwner]])
 })
 
+test('a stale ready owner returned by the pinned retry gets a guarded restart', async () => {
+  const { createStaleGatewayRestarter, runGatewayOwnerRestart } = await import('./local-gateway')
+  const stale = { profile_id: '/h', instance_id: 'stale', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], pid: 321, start_time: 12345, code_sha: 'old' }
+  const fresh = { ...stale, instance_id: 'fresh', code_sha: 'new' }
+  const ready = (endpoint: typeof stale) => ({
+    code: 0, stdout: JSON.stringify({ state: 'ready', endpoint, client_code_sha: 'new' })
+  })
+  const run = vi.fn().mockResolvedValueOnce(olderEnsure)
+    .mockResolvedValueOnce(ready(stale)).mockResolvedValueOnce(ready(fresh))
+  const restart = vi.fn(async () => ({ code: 0, stdout: '', stderr: '' }))
+  const restartStale = createStaleGatewayRestarter(async (profile, owner) => {
+    await runGatewayOwnerRestart(restart, profile, owner)
+  }, () => undefined)
+
+  await expect(ensureLocalGateway(run, undefined, restartStale)).resolves.toMatchObject({ gatewayEndpoint: fresh })
+  expect(restart).toHaveBeenCalledExactlyOnceWith(['--profile', 'default', 'gateway', 'restart', '--detach', '--expected-owner', '321', '12345'])
+  expect(run.mock.calls).toEqual([[], [olderOwner], []])
+})
+
 test('after a guarded restart returns owner_changed, re-ensure stays unpinned', async () => {
   const { createStaleGatewayRestarter, runGatewayOwnerRestart } = await import('./local-gateway')
   const endpoint = { profile_id: '/h', instance_id: 'old', pid: 321, start_time: 12345, code_sha: 'old' }

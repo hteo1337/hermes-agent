@@ -420,8 +420,18 @@ a Microsoft Store update. The task and the Startup entry themselves
 are left unchanged. Ambiguous or inaccessible ownership fails closed.
 
 A verified older runtime is reported as `incompatible`/`runtime_protocol`, with its
-published PID and start time in `older_owner`. Pass the observed identity as `ensure --expected-owner PID START_TIME` to replace that owner. Ensure checks the pin again before requesting a stop and
-reports `owner_changed` (exit 8) if a different older owner answers.
+published PID and start time in `older_owner`. Run `hermes gateway attach --recover`
+for interactive recovery, or pass the observed identity as
+`ensure --expected-owner PID START_TIME` to replace that owner. Both use the same
+stop helper, which checks the pin again and reports `owner_changed` (exit 8 from
+ensure) if a different older owner answers.
+
+On Linux with pidfd support, the helper opens a pidfd, verifies the start time
+again, and delivers both signals through that descriptor. On macOS, Windows, and
+Linux without pidfd support, it rechecks the start time immediately before each
+numeric-PID stop, including force escalation. A PID can still be reused between
+that check and delivery, including while Windows launches `taskkill`. Windows
+uses the planned-stop marker for graceful shutdown.
 
 Before requesting a service start, `ensure` checks its canonical profile directory
 and execution account, not just its unit/task name. Linux uses the manager's
