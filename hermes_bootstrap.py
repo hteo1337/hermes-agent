@@ -9,11 +9,19 @@ point (``hermes``, ``hermes-agent``, ``hermes-acp``, ``gateway.run``, ``batch_ru
 process still needs an explicit ``encoding="utf-8"`` (ruff ``PLW1514``). POSIX is left
 alone deliberately — users' ``LANG``/``LC_*`` choices are respected.
 
-Stdlib only: entry points import this before ``harden_import_path()`` runs, so nothing
-here may pull in a Hermes package that a project-local directory could shadow.
+Before import-path hardening, use only stdlib and the adjacent stdlib-only startup gate.
 """
 
 from __future__ import annotations
+
+# Persisted inline launchers reach bootstrap before their entry module.
+if __import__("sys").flags.isolated and __import__("sys").argv[:1] == ["-c"]:
+    try:
+        __import__("hermes_startup_deadline").arm_gateway_entry()
+    except ModuleNotFoundError as exc:
+        # A partial source swap can leave the gate missing until recovery below.
+        if exc.name != "hermes_startup_deadline":
+            raise
 
 import errno
 import importlib.abc

@@ -41,6 +41,16 @@ def remaining(deadline: float) -> float:
     return budget
 
 
+def service_wait_timeout(deadline: float | None, limit: float) -> float:
+    return limit if deadline is None else min(limit, remaining(deadline))
+
+
+def require_refresh_runway(deadline: float | None) -> None:
+    # Leave at least one second each for teardown and restoring supervision.
+    if deadline is not None and remaining(deadline) < 2:
+        raise TimeoutError
+
+
 def service_suffix(home: Path) -> str:
     """Host-service suffix for the REQUESTED home, never the initiating client's env.
 
@@ -330,11 +340,12 @@ def discover_existing_gateway_service(home: Path, *, deadline: float) -> Existin
         raise RuntimeStartError("service_manager_unavailable") from exc
 
 
-def _refresh_legacy_service(service: ExistingService) -> bool:
+def _refresh_legacy_service(service: ExistingService, *, deadline: float) -> bool:
     """Use the installed-service drift path. Return whether it already started the job."""
     from hermes_cli import gateway as gw
     from hermes_constants import set_hermes_home_override, reset_hermes_home_override
 
+    require_refresh_runway(deadline)
     token = set_hermes_home_override(service.home)
     try:
         if service.backend == "launchd":
@@ -342,14 +353,14 @@ def _refresh_legacy_service(service: ExistingService) -> bool:
                 if service.start_argv[1] == "bootstrap":
                     from hermes_cli.gateway_launchd import refresh_unloaded_launchd_plist
 
-                    if refresh_unloaded_launchd_plist():
+                    if refresh_unloaded_launchd_plist(deadline=deadline):
                         return False
                 else:
                     domain, _ = service.start_argv[-1].rsplit("/", 1)
-                    if gw.refresh_launchd_plist_if_needed(stale_loaded_domain=domain):
+                    if gw.refresh_launchd_plist_if_needed(stale_loaded_domain=domain, deadline=deadline):
                         return True
         elif gw.get_systemd_unit_path(system=service.system) == service.stale_definition:
-            if gw.refresh_systemd_unit_if_needed(system=service.system, stale_loaded=True):
+            if gw.refresh_systemd_unit_if_needed(system=service.system, stale_loaded=True, deadline=deadline):
                 return False
     finally:
         reset_hermes_home_override(token)
@@ -360,9 +371,9 @@ def start_existing_gateway_service(service: ExistingService, *, deadline: float)
     """Request start once; only live control readiness can establish success."""
     if service.stale_definition is not None:
         try:
-            if _refresh_legacy_service(service):
+            if _refresh_legacy_service(service, deadline=deadline):
                 return
-        except subprocess.TimeoutExpired:
+        except (TimeoutError, subprocess.TimeoutExpired):
             raise TimeoutError from None
         except (OSError, subprocess.CalledProcessError) as exc:
             raise RuntimeStartError("service_start_failed") from exc

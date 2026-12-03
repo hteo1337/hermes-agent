@@ -18,6 +18,9 @@ from xml.sax.saxutils import escape
 from datetime import UTC
 
 from hermes_cli import gateway_service_owner
+from hermes_cli.gateway_runtime_service import (
+    RuntimeStartError, require_refresh_runway, service_wait_timeout,
+)
 
 from agent.deadline import poll_until
 
@@ -100,13 +103,14 @@ def _launchctl_domain_unsupported(returncode: int) -> bool:
 _LAUNCHCTL_BOOTSTRAP_EIO = 5
 
 
-def _launchctl_bootstrap(domain: str, plist_path, label: str, *, timeout: int = 30) -> None:
+def _launchctl_bootstrap(domain: str, plist_path, label: str, *, timeout: int = 30,
+                         deadline: float | None = None) -> None:
     """Bootstrap a launchd job, recovering from a stale still-registered label (EIO 5). Without the
     bootout + retry that case is misread as an unmanageable domain and degrades to detached, silently
     losing auto-start and crash-restart."""
     bootstrap = ["launchctl", "bootstrap", domain, str(plist_path)]
     try:
-        subprocess.run(bootstrap, check=True, timeout=timeout)
+        subprocess.run(bootstrap, check=True, timeout=service_wait_timeout(deadline, timeout))
     except subprocess.CalledProcessError as exc:
         if exc.returncode != _LAUNCHCTL_BOOTSTRAP_EIO:
             raise
@@ -115,8 +119,8 @@ def _launchctl_bootstrap(domain: str, plist_path, label: str, *, timeout: int = 
         # unloaded), so its expected 3/113/125 stderr must not leak to the terminal.
         subprocess.run(
             ["launchctl", "bootout", f"{domain}/{label}"],
-            check=False, timeout=timeout, **_gw()._CAPTURE_TEXT)
-        subprocess.run(bootstrap, check=True, timeout=timeout)
+            check=False, timeout=service_wait_timeout(deadline, timeout), **_gw()._CAPTURE_TEXT)
+        subprocess.run(bootstrap, check=True, timeout=service_wait_timeout(deadline, timeout))
 
 
 def _launchd_reload_log_path() -> Path:
@@ -143,14 +147,14 @@ def _launchd_reload_budget() -> float:
     return max(30.0, _gw()._get_restart_drain_timeout())
 
 
-def _launchctl_supervised_pid(label: str, *, strict: bool = False) -> int | None:
+def _launchctl_supervised_pid(label: str, *, strict: bool = False, timeout: float = 10) -> int | None:
     """PID launchd currently runs for ``label``, or None when it runs none. ``launchctl list`` exits 0 for
     a mere registered definition (``state = not running`` on macOS 26+), so a PID — not the exit code — is
     the answer. Domain-agnostic on purpose: ``launchctl print`` domain probes fail on macOS-26 per-user
     domains, which is why the invoking profile verifies through this and not ``_launchd_print_service_pid``.
     Strict probes raise on command failure unless the job is unloaded."""
     try:
-        result = subprocess.run(["launchctl", "list", label], check=False, timeout=10, **_gw()._CAPTURE_TEXT)
+        result = subprocess.run(["launchctl", "list", label], check=False, timeout=timeout, **_gw()._CAPTURE_TEXT)
     except (subprocess.TimeoutExpired, OSError):
         if strict:
             raise
@@ -171,7 +175,7 @@ def _launchctl_label_supervising_process(label: str) -> bool:
 
 
 def _retry_launchctl_bootstrap_until_registered(
-    domain: str, plist_path, label: str, *, deadline: float
+    domain: str, plist_path, label: str, *, deadline: float, bounded: bool = False
 ) -> bool:
     """Retry ``_launchctl_bootstrap`` until the label supervises a process or ``deadline`` passes. Under
     load bootstrap can fail even after bootout, during a drain (default 180s) — ~10s is too short."""
@@ -179,18 +183,28 @@ def _retry_launchctl_bootstrap_until_registered(
     while True:
         attempt += 1
         try:
-            _gw()._launchctl_bootstrap(domain, plist_path, label, timeout=30)
-            if _gw()._launchctl_label_supervising_process(label):
+            if bounded:
+                _gw()._launchctl_bootstrap(domain, plist_path, label, deadline=deadline)
+                supervised = _gw()._launchctl_supervised_pid(
+                    label, timeout=service_wait_timeout(deadline, 10)
+                ) is not None
+            else:
+                _gw()._launchctl_bootstrap(domain, plist_path, label, timeout=30)
+                supervised = _gw()._launchctl_label_supervising_process(label)
+            if supervised:
                 return True
             outcome = f"exited 0 but {domain}/{label} has no supervised process (launchctl list)"
+        except TimeoutError:
+            return False
         except subprocess.CalledProcessError as exc:
             outcome = f"failed (rc={exc.returncode}) for {domain}/{label}"
         except subprocess.TimeoutExpired:
             outcome = f"timed out for {domain}/{label}"
         _gw()._append_launchd_reload_log(f"bootstrap attempt {attempt} {outcome} — retrying")
-        if time.monotonic() >= deadline:
+        left = deadline - time.monotonic()
+        if left <= 0:
             return False
-        time.sleep(2)
+        time.sleep(min(2, left))
 
 
 # launchd-unsupported marker: written when the domain can't be managed (exit 5/125, macOS 26+) so
@@ -600,7 +614,9 @@ def _spawn_deferred_launchd_reload(
     return True
 
 
-def _bootout_drain_and_rebootstrap(domain, plist_path, label, old_pid, budget: float) -> bool:
+def _bootout_drain_and_rebootstrap(
+    domain, plist_path, label, old_pid, budget: float, *, deadline: float | None = None,
+) -> bool:
     """Boot the job out, wait out the old gateway's drain, then bootstrap until launchd registers it.
 
     Bootstrap can fail silently under load during a drain, and KeepAlive can't revive an
@@ -609,17 +625,42 @@ def _bootout_drain_and_rebootstrap(domain, plist_path, label, old_pid, budget: f
     may already be unloaded) and captured to keep expected noise off the terminal.
     """
     target = f"{domain}/{label}"
-    subprocess.run(["launchctl", "bootout", target], check=False, timeout=90, **_gw()._CAPTURE_TEXT)
-    if old_pid is not None and not _gw()._wait_for_pid_exit(old_pid, budget):
+    require_refresh_runway(deadline)
+    restore_deadline = None if deadline is None else deadline - 1
+    try:
+        subprocess.run(["launchctl", "bootout", target], check=False,
+                       timeout=service_wait_timeout(restore_deadline, 90), **_gw()._CAPTURE_TEXT)
+    except subprocess.TimeoutExpired as exc:
+        if deadline is None:
+            raise
+        raise RuntimeStartError(
+            "service_start_failed", detail=f"Bootout timed out for {target}. Job registration is uncertain."
+        ) from exc
+    drain_budget = budget if restore_deadline is None else min(budget, max(0, restore_deadline - time.monotonic()))
+    if old_pid is not None and not _gw()._wait_for_pid_exit(old_pid, drain_budget):
         _gw()._append_launchd_reload_log(
             f"old gateway pid {old_pid} still alive after "
-            f"{int(budget)}s drain wait — bootstrapping {target} anyway"
+            f"{int(drain_budget)}s drain wait — bootstrapping {target} anyway"
         )
-    return _gw()._retry_launchctl_bootstrap_until_registered(
-        domain, plist_path, label, deadline=time.monotonic() + budget)
+    if deadline is None:
+        return _gw()._retry_launchctl_bootstrap_until_registered(
+            domain, plist_path, label, deadline=time.monotonic() + budget)
+    try:
+        restored = _gw()._retry_launchctl_bootstrap_until_registered(
+            domain, plist_path, label, deadline=min(deadline, time.monotonic() + budget), bounded=True
+        )
+    except OSError as exc:
+        raise RuntimeStartError(
+            "service_start_failed", detail=f"Could not restore {target} after bootout."
+        ) from exc
+    if not restored:
+        raise RuntimeStartError(
+            "service_start_failed", detail=f"Could not confirm {target} was restored after bootout."
+        )
+    return True
 
 
-def _rewrite_stale_launchd_plist() -> bool:
+def _rewrite_stale_launchd_plist(*, deadline: float | None = None) -> bool:
     """Write the generated plist over a stale installed one this home owns; True when written."""
     plist_path = _gw().get_launchd_plist_path()
     if not plist_path.exists() or _gw().launchd_plist_is_current():
@@ -634,27 +675,33 @@ def _rewrite_stale_launchd_plist() -> bool:
         return False
 
     _gw()._prepare_service_launcher()
+    require_refresh_runway(deadline)
     plist_path.write_text(new_plist, encoding="utf-8")
     return True
 
 
-def refresh_unloaded_launchd_plist() -> bool:
+def refresh_unloaded_launchd_plist(*, deadline: float | None = None) -> bool:
     """Rewrite a stale plist of a job launchd does not hold; the next bootstrap reads it.
 
     A loaded job is left to ``refresh_launchd_plist_if_needed`` (its restart path), which must
     still see the file stale to reload the job."""
-    if _gw()._locate_launchd_gateway_service(_gw().get_launchd_label())[0] is not None:
+    label = _gw().get_launchd_label()
+    locator = _gw()._locate_launchd_gateway_service
+    located = locator(label) if deadline is None else locator(label, deadline=deadline)
+    if located[0] is not None:
         return False
-    if not _rewrite_stale_launchd_plist():
+    if not _rewrite_stale_launchd_plist(deadline=deadline):
         return False
     print(f"  ↻ Updated {_gw().get_launchd_plist_path().name} to match the current Hermes install")
     return True
 
 
-def refresh_launchd_plist_if_needed(*, stale_loaded_domain: str | None = None) -> bool:
+def refresh_launchd_plist_if_needed(
+    *, stale_loaded_domain: str | None = None, deadline: float | None = None,
+) -> bool:
     """Rewrite the installed plist when the generated one differs, then bootout/bootstrap so launchd
     re-reads it immediately."""
-    rewritten = _rewrite_stale_launchd_plist()
+    rewritten = _rewrite_stale_launchd_plist(deadline=deadline)
     if not rewritten and (stale_loaded_domain is None or not _gw().launchd_plist_is_current()):
         return False
     plist_path = _gw().get_launchd_plist_path()
@@ -670,8 +717,13 @@ def refresh_launchd_plist_if_needed(*, stale_loaded_domain: str | None = None) -
     except Exception:
         gateway_pid = None
 
-    # POSIX ancestry is NOT a reliable "bootout will kill us" test (coalition membership survives
-    # reparenting), so always prefer the detached helper; in-process is only the spawn-failure fallback.
+    # An ensure that races a live gateway can retry after that owner exits or becomes ready.
+    # A deferred reload would outlive the caller's deadline, and bootout may kill this caller's
+    # launchd coalition while the incumbent is alive.
+    if deadline is not None and gateway_pid is not None:
+        raise TimeoutError
+
+    # POSIX ancestry cannot rule out coalition membership (which survives reparenting).
     if (
         gateway_pid is not None
         and hasattr(os, "setsid")  # POSIX-only; launchd is macOS so always true here
@@ -686,7 +738,8 @@ def refresh_launchd_plist_if_needed(*, stale_loaded_domain: str | None = None) -
 
     # Bootout/bootstrap so launchd reads the new definition.
     _reload_budget = _launchd_reload_budget()
-    if not _bootout_drain_and_rebootstrap(domain, plist_path, label, gateway_pid, _reload_budget):
+    reload_kwargs = {} if deadline is None else {"deadline": deadline}
+    if not _bootout_drain_and_rebootstrap(domain, plist_path, label, gateway_pid, _reload_budget, **reload_kwargs):
         _gw()._append_launchd_reload_log(
             f"FAILED launchd reload of {target} — service NOT registered after "
             f"retrying for {int(_reload_budget)}s (in-process fallback path)"

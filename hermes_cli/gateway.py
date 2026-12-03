@@ -304,7 +304,7 @@ def _wait_for_pid_exit(pid: int, timeout: float, *, on_progress=None) -> bool:
             return False
         if on_progress is not None:
             on_progress()
-        time.sleep(0.5)
+        time.sleep(max(0, min(0.5, deadline - time.monotonic())))
 
 
 # --- Wedged-gateway detection + bounded escalation ---------------------------
@@ -1398,7 +1398,7 @@ def _parse_launchd_pid_from_print_output(output: str) -> int | None:
     return None
 
 
-def _launchd_print_service_pid(domain: str, label: str) -> tuple[bool, int | None]:
+def _launchd_print_service_pid(domain: str, label: str, *, timeout: float = 5) -> tuple[bool, int | None]:
     """``(loaded, pid)`` for ``domain/label`` via ``launchctl print`` (domain-explicit; ``launchctl list``
     infers it from caller context). ``TimeoutExpired`` propagates: a wedged launchctl is not "unloaded".
 
@@ -1408,7 +1408,7 @@ def _launchd_print_service_pid(domain: str, label: str) -> tuple[bool, int | Non
     launchctl call must be reported, not read as "unloaded").
     """
     try:
-        result = subprocess.run(["launchctl", "print", f"{domain}/{label}"], timeout=5, **_CAPTURE_TEXT, check=False)
+        result = subprocess.run(["launchctl", "print", f"{domain}/{label}"], timeout=timeout, **_CAPTURE_TEXT, check=False)
     except FileNotFoundError:
         return (False, None)
     if result.returncode != 0:
@@ -1423,12 +1423,16 @@ def _launchd_service_registered(label: str, *, timeout: int = 5) -> bool:
     return result.returncode == 0
 
 
-def _locate_launchd_gateway_service(label: str) -> tuple[str | None, int | None]:
+def _locate_launchd_gateway_service(label: str, *, deadline: float | None = None) -> tuple[str | None, int | None]:
     """``(domain, pid)`` for ``label``, probing ``gui/<uid>`` then ``user/<uid>``. Never uses the current
     profile's cached ``_launchd_domain()`` — a fleet can mix domains. ``TimeoutExpired`` propagates."""
     uid = os.getuid()  # windows-footgun: ok — POSIX launchd (macOS) helper, never invoked on Windows
     for domain in (f"gui/{uid}", f"user/{uid}"):
-        loaded, pid = _launchd_print_service_pid(domain, label)
+        if deadline is None:
+            loaded, pid = _launchd_print_service_pid(domain, label)
+        else:
+            from hermes_cli.gateway_runtime_service import service_wait_timeout
+            loaded, pid = _launchd_print_service_pid(domain, label, timeout=service_wait_timeout(deadline, 5))
         if loaded:
             return (domain, pid)
     return (None, None)
@@ -3268,8 +3272,14 @@ def _retire_hermes_replace_dropin(system: bool = False) -> bool:
     return True
 
 
-def refresh_systemd_unit_if_needed(system: bool = False, *, stale_loaded: bool = False) -> bool:
+def refresh_systemd_unit_if_needed(system: bool = False, *, stale_loaded: bool = False,
+                                  deadline: float | None = None) -> bool:
     """Rewrite the installed systemd unit when the generated definition has changed."""
+    from hermes_cli.gateway_runtime_service import require_refresh_runway, service_wait_timeout
+
+    def daemon_reload():
+        _run_systemctl(["daemon-reload"], system=system, check=True, timeout=service_wait_timeout(deadline, 30))
+
     unit_path = get_systemd_unit_path(system=system)
     if not unit_path.exists():
         return False
@@ -3282,14 +3292,15 @@ def refresh_systemd_unit_if_needed(system: bool = False, *, stale_loaded: bool =
     # systemd_unit_is_current is the HERMES_HOME-sync chokepoint; its env mutation persists for the regenerate below.
     current = (systemd_unit_is_current(system=system, adopt_home=False) if stale_loaded
                else systemd_unit_is_current(system=system))
+    require_refresh_runway(deadline)
     if _retire_hermes_replace_dropin(system=system):
-        _run_systemctl(["daemon-reload"], system=system, check=True, timeout=30)
+        daemon_reload()
         print(f"↻ Removed the stale Hermes --replace drop-in from the gateway {_service_scope_label(system)} service")
         if current:
             return True
     elif current:
         if stale_loaded:
-            _run_systemctl(["daemon-reload"], system=system, check=True, timeout=30)
+            daemon_reload()
         return stale_loaded
 
     expected_user = _read_systemd_user_from_unit(unit_path) if system else None
@@ -3305,8 +3316,9 @@ def refresh_systemd_unit_if_needed(system: bool = False, *, stale_loaded: bool =
         return False
 
     _prepare_service_launcher(system=system, run_as_user=expected_user)
+    require_refresh_runway(deadline)
     unit_path.write_text(new_unit, encoding="utf-8")
-    _run_systemctl(["daemon-reload"], system=system, check=True, timeout=30)
+    daemon_reload()
     print(f"↻ Updated gateway {_service_scope_label(system)} service definition to match the current Hermes install")
     return True
 

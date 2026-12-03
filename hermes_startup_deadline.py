@@ -64,6 +64,12 @@ def gateway_entry(argv, module="hermes_cli.main"):
     return "run" if args[:1] == ["--gateway"] else None
 
 
+def arm_gateway_entry():
+    """Cover inline launchers that import bootstrap before dispatch."""
+    if gateway_entry(sys.argv[1:]):
+        arm()
+
+
 def _check_signal_slot():
     if (signal.getsignal(_ALARM) != signal.SIG_DFL
             or _ALARM in signal.pthread_sigmask(signal.SIG_BLOCK, [])):

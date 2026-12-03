@@ -23,10 +23,9 @@ the original entry immediately before replacement, then exit 75 if the absolute 
 A read/parse failure leaves the fallback in force through the fatal exit. An absent key defaults to
 1,200 seconds. Round positive sub-resolution intervals up to one tick. Full config load, progress leases,
 reloads and client retries never renew the budget. A process classified as a non-owner retires its timer
-safely. On deploy, regenerated service definitions use the early arm. Persisted inline commands still
-call the checkout's entry hook and arm there until service definition refresh or reinstall regenerates
-them. The systemd run path checks unit freshness on boot. Launchd restart and install refresh the plist.
-
+safely. Persisted inline commands arm or adopt at the first executable statement of
+`hermes_bootstrap`, before launch preparation. Regenerated definitions arm in the launcher.
+The systemd run path checks unit freshness on boot. Launchd restart and install refresh the plist.
 Both paths call one shared, read-only `resolve_startup_hard_timeout` function. Use the existing
 profile resolver (explicit selection, launch home and sticky selection) and config backend. Explicit
 `--config` replaces the selected profile's default config source where supported and retains that
@@ -221,16 +220,17 @@ stale-instance refusal, zero replay on ambiguous submission.
 ## Residual risks and design evidence
 
 Slow healthy startup can hit the ceiling. Measure first-index builds and other representative workloads
-to size it. Persistent failures can exhaust restart budgets. Pre-arm hangs, uninterruptible kernel waits
-and supervisor outages remain outside the guarantee. Interpreter startup before the launcher first runs is outside enforcement. The provisional 1,200-second interval can outlast a shorter configured ceiling through timer replacement.
+to size it. Persistent failures can exhaust restart budgets. Uninterruptible kernel waits and supervisor outages
+remain outside the guarantee. The provisional 1,200-second interval can outlast a shorter configured ceiling through timer replacement.
 Suspend and clock steps rely on kernel semantics above, with optional disposable-VM verification. The swap-to-READY has the CPython dispatch
 and GIL limits described above. A dependency that replaces or masks SIGALRM can defeat the hard gate
 before any Python integrity check runs. Exact pre-deadline inline definitions are stale. The existing managed
-refresh paths regenerate them, boot out and bootstrap the managed launchd label, or reload systemd before restart. Until first regeneration the stale definition still runs
-without the first-statement arm. The later hook still arms as a backstop. A stale systemd unit or drop-in can
-preempt an otherwise in-budget boot. After local commit, publication liveness relies on fresh runtime probes. A
+refresh paths regenerate them. The caller's ensure deadline bounds service-manager waits and retries.
+With under two seconds left, ensure leaves the stale job for the next call. A launchd refresh reserves
+one second for bootstrap and reports an error if it cannot confirm restoration after bootout.
+For legacy units, only interpreter startup and the `hermes_bootstrap` import header remain unarmed.
+A stale systemd unit or drop-in can preempt an otherwise in-budget boot. After local commit, publication liveness relies on fresh runtime probes. A
 GIL-held post-commit hang remains outside the startup guarantee.
-
 On `teo-mbp-m5` (Darwin arm64, Python 3.11.15), a disposable
 `./venv/bin/python -B -I -S -` probe held the lock across delivery. A real alarm
 made pending before the swap and unblocked before READY exited 75. Injected
