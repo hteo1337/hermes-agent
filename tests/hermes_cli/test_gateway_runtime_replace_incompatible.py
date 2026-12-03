@@ -1,6 +1,7 @@
 """Older runtime replacement requires a verified caller-supplied owner identity."""
 from __future__ import annotations
 
+import json
 import os
 import signal
 import time
@@ -164,7 +165,8 @@ def test_pidfd_stop_verifies_after_open_and_signals_through_descriptor(home, pin
     def open_pidfd(pid):
         nonlocal start_time
         events.append(("open", pid))
-        start_time += int(recycled)
+        if recycled:
+            start_time += pinned_owner.START_TIME_DRIFT_TOLERANCE + 1
         return 42
 
     def read_start_time(pid):
@@ -196,7 +198,7 @@ def test_numeric_pid_stop_refuses_force_after_identity_changes(home, pinned_owne
     def kill(pid, sig):
         nonlocal start_time
         signals.append((pid, sig))
-        start_time += 1
+        start_time += pinned_owner.START_TIME_DRIFT_TOLERANCE + 1
 
     monkeypatch.delattr(os, "pidfd_open", raising=False)
     monkeypatch.setattr(pinned_owner, "_get_process_start_time", lambda pid: start_time)
@@ -207,6 +209,30 @@ def test_numeric_pid_stop_refuses_force_after_identity_changes(home, pinned_owne
 
     assert refusal == "owner_changed"
     assert signals == [(_PIN.pid, signal.SIGTERM)]
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_numeric_pid_stop_keeps_caller_pin_after_initial_drift(home, pinned_owner, monkeypatch):
+    start_time = _PIN.start_time + 150
+    signals = []
+
+    def kill(pid, sig):
+        nonlocal start_time
+        signals.append((pid, sig))
+        if sig == signal.SIGTERM:
+            start_time += 150
+
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    monkeypatch.setattr(pinned_owner, "_get_process_start_time", lambda pid: start_time)
+    monkeypatch.setattr(os, "kill", kill)
+    monkeypatch.setattr(replace, "_wait_gone", lambda pid, seconds: False)
+
+    refusal = replace.replace_incompatible_owner(home, deadline=time.monotonic() + 15, expected_owner=_PIN)
+
+    assert refusal == "owner_changed"
+    assert signals == [(_PIN.pid, signal.SIGTERM)]
+    marker = json.loads((home / ".gateway-planned-stop.json").read_text())
+    assert marker["target_start_time"] == _PIN.start_time
 
 
 @pytest.fixture

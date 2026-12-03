@@ -156,7 +156,12 @@ def _open_pidfd(pid: int) -> int | None:
 def replace_incompatible_owner(home: Path, *, deadline: float, expected_owner: GatewayOwnerIdentity) -> str | None:
     """Stop the older-Hermes gateway answering for *home*; None once it is gone, else a refusal code
     (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that."""
-    from gateway.status import get_process_start_time, terminate_pid
+    from gateway.status import (
+        START_TIME_DRIFT_TOLERANCE,
+        get_process_start_time,
+        start_time_fingerprints_match,
+        terminate_pid,
+    )
     budget = deadline - time.monotonic()
     if budget <= 0:
         return "owner_unreachable"
@@ -170,22 +175,29 @@ def replace_incompatible_owner(home: Path, *, deadline: float, expected_owner: G
     verdict = _verified_owner(control, payload)
     if isinstance(verdict, str):
         return verdict
-    pid, start_time = verdict
+    pid, _ = verdict
     recorded = payload.get("start_time")
     if type(recorded) is not int or GatewayOwnerIdentity(pid, recorded) != expected_owner:
         return "owner_changed"
+    start_time = expected_owner.start_time
+
+    def owner_matches_pin() -> bool:
+        # macOS boot-time adjustments can shift readings of the same process's start time.
+        current = get_process_start_time(pid)
+        return current is not None and start_time_fingerprints_match(start_time, current)
+
     graceful = min(_GRACEFUL_STOP_SECONDS, max(deadline - time.monotonic() - _FORCED_STOP_SECONDS, 1.0))
     pidfd = None
     try:
         pidfd = _open_pidfd(pid)
-        if pidfd is not None and get_process_start_time(pid) != expected_owner.start_time:
+        if pidfd is not None and not owner_matches_pin():
             return "owner_changed"
         _write_planned_stop(control, pid, start_time, strict=True)
         if pidfd is not None:
             signal.pidfd_send_signal(pidfd, signal.SIGTERM)
         elif os.name != "nt":
             # Numeric-PID delivery still has a small reuse window after this check.
-            if get_process_start_time(pid) != start_time:
+            if not owner_matches_pin():
                 return "owner_changed"
             terminate_pid(pid, expected_start_time=start_time)
         # On Windows the marker watcher handles the graceful stop.
@@ -195,9 +207,12 @@ def replace_incompatible_owner(home: Path, *, deadline: float, expected_owner: G
             signal.pidfd_send_signal(pidfd, signal.SIGKILL)
         else:
             # The numeric-PID race also applies to escalation, including taskkill on Windows.
-            if get_process_start_time(pid) != start_time:
+            if not owner_matches_pin():
                 return "owner_changed"
-            terminate_pid(pid, force=True, expected_start_time=start_time)
+            terminate_pid(
+                pid, force=True, expected_start_time=start_time,
+                start_time_tolerance=START_TIME_DRIFT_TOLERANCE,
+            )
     except ProcessLookupError:
         return None
     except OSError:

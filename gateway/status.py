@@ -399,7 +399,8 @@ def retained_gateway_state(runtime: Any) -> str:
 
 
 def terminate_pid(
-    pid: int, *, force: bool = False, expected_start_time: Optional[float] = None
+    pid: int, *, force: bool = False, expected_start_time: Optional[float] = None,
+    start_time_tolerance: float = 0.001,
 ) -> None:
     """Terminate a PID; POSIX SIGTERM/SIGKILL, Windows taskkill /T /F for force. Identity guard:
     Windows ``force`` REQUIRES a matching ``expected_start_time`` (taskkill on a recycled PID has
@@ -416,7 +417,7 @@ def terminate_pid(
         if current_start_time is None:
             raise OSError(f"refusing to force-kill PID {pid}; process start time is unavailable")
         try:
-            if not _start_times_agree(current_start_time, expected_start_time):
+            if not _start_times_agree(current_start_time, expected_start_time, tolerance=start_time_tolerance):
                 raise OSError(f"refusing to force-kill PID {pid}; process identity changed")
         except (TypeError, ValueError) as exc:
             raise OSError(f"refusing to force-kill PID {pid}; malformed start time") from exc
@@ -435,7 +436,9 @@ def terminate_pid(
     except FileNotFoundError:
         # taskkill lookup can take time. Recheck before falling back to a numeric-PID signal.
         current_start_time = _get_process_start_time(pid)
-        if current_start_time is None or not _start_times_agree(current_start_time, expected_start_time):
+        if current_start_time is None or not _start_times_agree(
+            current_start_time, expected_start_time, tolerance=start_time_tolerance,
+        ):
             raise OSError(f"refusing to force-kill PID {pid}; process identity changed")
         os.kill(pid, signal.SIGTERM)
         return
@@ -444,10 +447,10 @@ def terminate_pid(
         raise OSError(details or f"taskkill failed for PID {pid}")
 
 
-def _start_times_agree(current: Any, *recorded: Any) -> bool:
-    """Same process object: all fingerprints > 0 and within 1ms of ``current``; raises on junk."""
+def _start_times_agree(current: Any, *recorded: Any, tolerance: float = 0.001) -> bool:
+    """All fingerprints must be positive and within tolerance of ``current``; raises on junk."""
     cur = float(current)
-    return cur > 0 and all(r > 0 and abs(r - cur) <= 0.001 for r in map(float, recorded))
+    return cur > 0 and all(r > 0 and abs(r - cur) <= tolerance for r in map(float, recorded))
 
 
 # Same-host start-time readings can drift by ~1 s between the claim-time and a later liveness read
