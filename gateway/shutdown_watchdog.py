@@ -117,9 +117,17 @@ def start_loop_liveness_watchdog(
     if not isinstance(loop_thread_id, int):
         loop_thread_id = threading.get_ident()
 
+    from hermes_startup_deadline import check_integrity, claim_expiry, startup_active
+
     def _watchdog() -> None:
         strikes = 0
+        startup_epoch = startup_active()
         while not stop_event.wait(timeout=probe_interval):
+            check_integrity()
+            probing_startup = startup_active()
+            if probing_startup != startup_epoch:
+                strikes = 0
+                startup_epoch = probing_startup
             probe_event = threading.Event()
             try:
                 loop.call_soon_threadsafe(probe_event.set)
@@ -135,7 +143,7 @@ def start_loop_liveness_watchdog(
                     break
             else:
                 return
-            if probe_event.is_set():
+            if probe_event.is_set() or probing_startup != startup_active():
                 strikes = 0
                 continue
             if stop_event.is_set():  # re-checked before each irreversible step: a late stop() wins
@@ -145,6 +153,9 @@ def start_loop_liveness_watchdog(
                 continue
             if stop_event.is_set():
                 return
+            if not claim_expiry(startup_only=probing_startup):
+                strikes = 0
+                continue
             if _run_liveness_forensics(stop_event, strikes=strikes, exit_code=exit_code,
                                        probe_interval=probe_interval, probe_timeout=probe_timeout,
                                        loop_thread_id=loop_thread_id):

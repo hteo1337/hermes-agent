@@ -9,19 +9,29 @@ point (``hermes``, ``hermes-agent``, ``hermes-acp``, ``gateway.run``, ``batch_ru
 process still needs an explicit ``encoding="utf-8"`` (ruff ``PLW1514``). POSIX is left
 alone deliberately — users' ``LANG``/``LC_*`` choices are respected.
 
-Stdlib only: entry points import this before ``harden_import_path()`` runs, so nothing
-here may pull in a Hermes package that a project-local directory could shadow.
+Before import-path hardening, use only stdlib and the adjacent stdlib-only startup gate.
 """
 
 from __future__ import annotations
 
+import os
+import sys
+
+# Only legacy inline launchers need bootstrap to classify their entry point.
+_launcher_classified = os.environ.pop("_HERMES_LAUNCHER_CLASSIFIED", None)
+if _launcher_classified != str(os.getpid()) and sys.flags.isolated and sys.argv[:1] == ["-c"]:
+    try:
+        __import__("hermes_startup_deadline").arm_gateway_entry()
+    except ModuleNotFoundError as exc:
+        # A partial source swap can leave the gate missing until recovery below.
+        if exc.name != "hermes_startup_deadline":
+            raise
+
 import errno
 import importlib.abc
 import importlib.util
-import os
 import selectors
 import socket
-import sys
 import time
 
 _IS_WINDOWS = sys.platform == "win32"
@@ -601,6 +611,9 @@ if not _pm_repair:
                 from hermes_cli.update_lock import call_relaunched
 
                 raise RelaunchExit(call_relaunched(_command))
+            _deadline_gate = sys.modules.get("hermes_startup_deadline")
+            if _deadline_gate is not None and _deadline_gate.startup_active():
+                os.execve(str(_launch_python), _command, _deadline_gate.exec_environment())
             os.execv(str(_launch_python), _command)
     except Exception as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):

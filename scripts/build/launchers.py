@@ -25,6 +25,8 @@ def render_wrapper(entry: str, repo: str, site: str) -> str:
 def posix_launcher(name: str, entry: str, *, python: str, repo: str, site: str, target: str) -> str:
     import shlex
 
+    from hermes_cli._launchers import startup_deadline_source
+
     def shell_path(value: str) -> str:
         return shlex.quote(value) if Path(value).is_absolute() else '"$root"/' + shlex.quote(value)
 
@@ -47,9 +49,11 @@ export PATH="$root/tools/npm/bin:$root/tools/node/data/data/com.termux/files/usr
 '''
     code = (
         f"import os, site, sys; sys.argv[0]={name!r}; "
-        "site.addsitedir(os.environ['HERMES_SITE']); "
+        + (startup_deadline_source(repr(module), conditional=True) if module == "hermes_cli.main" else "")
+        + "site.addsitedir(os.environ['HERMES_SITE']); "
         f"from {module} import {func}; sys.exit({func}())"
     )
+    run_module_arm = startup_deadline_source("'$module'")
     return f'''{header}
 set -eu
 self="$0"
@@ -82,7 +86,7 @@ export PYTHONPYCACHEPREFIX="${{PYTHONPYCACHEPREFIX:-${{XDG_CACHE_HOME:-$HOME/.ca
     esac
     module=$2
     shift 2
-    exec "$PYTHON" -P -c "import os, sys, runpy; import site; site.addsitedir(os.environ['HERMES_SITE']); runpy.run_module('$module', run_name='__main__', alter_sys=True)" "$@"
+    exec "$PYTHON" -P -c "import os, sys, runpy; {run_module_arm}import site; site.addsitedir(os.environ['HERMES_SITE']); runpy.run_module('$module', run_name='__main__', alter_sys=True)" "$@"
 fi
 exec "$PYTHON" -P -c {shlex.quote(code)} "$@"
 '''

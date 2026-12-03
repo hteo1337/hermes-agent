@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -49,7 +50,7 @@ def _open_log(log_path: Path) -> TextIO:
 
 
 def _copy_stderr_with_timestamps(stderr: BinaryIO, log_path: Path) -> None:
-    with _open_log(log_path) as log_file:
+    with stderr, _open_log(log_path) as log_file:
         for raw_line in iter(stderr.readline, b""):
             _write_timestamped_line(log_file, raw_line.decode("utf-8", errors="replace"))
 
@@ -57,7 +58,7 @@ def _copy_stderr_with_timestamps(stderr: BinaryIO, log_path: Path) -> None:
 def _copy_stdout_with_timestamps(stdout: BinaryIO) -> None:
     # fd 1 is the caller's target (launchd appends it to gateway.log, the logging handler's
     # file), so lines keep their destination and gain the stamp `hermes logs --since` needs.
-    with open(1, "w", encoding="utf-8", buffering=1, closefd=False) as out:
+    with stdout, open(1, "w", encoding="utf-8", buffering=1, closefd=False) as out:
         for raw_line in iter(stdout.readline, b""):
             _write_timestamped_line(out, raw_line.decode("utf-8", errors="replace"))
 
@@ -186,16 +187,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     assert proc.stdout is not None and proc.stderr is not None
     stdout_pump = threading.Thread(target=_copy_stdout_with_timestamps, args=(proc.stdout,), daemon=True)
-    stdout_pump.start()
+    stderr_pump = threading.Thread(target=_copy_stderr_with_timestamps, args=(proc.stderr, log_path), daemon=True)
     previous_handlers = _install_signal_forwarders(proc)
     try:
-        _copy_stderr_with_timestamps(proc.stderr, log_path)
-        # Keep forwarding until the child has actually exited: a signal that lands between
-        # its stderr EOF and wait() would otherwise kill the wrapper with the default action.
+        stdout_pump.start()
+        stderr_pump.start()
         returncode = proc.wait()
-        stdout_pump.join(_STDOUT_DRAIN_TIMEOUT_S)
+        drain_deadline = time.monotonic() + _STDOUT_DRAIN_TIMEOUT_S
+        for pump in (stdout_pump, stderr_pump):
+            pump.join(max(0, drain_deadline - time.monotonic()))
     finally:
-        proc.stderr.close()
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
     return _child_returncode_for_supervisor(args.command, returncode)

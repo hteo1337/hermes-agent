@@ -213,6 +213,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         conflict-free waves; without this the unit's default 90s TimeoutStartSec kills a still-progressing
         multi-profile boot. Each step buys one connect budget + margin, so only a boot that stops making
         progress is killed."""
+        from hermes_startup_deadline import startup_active
+
+        if startup_active():
+            return  # Generated units have one finite startup budget.
         timeout = self._platform_connect_timeout_secs(platform, initial=True)
         if getattr(self, "_running", False) or self.config.systemd_watchdog_seconds <= 0 or timeout <= 0:
             return

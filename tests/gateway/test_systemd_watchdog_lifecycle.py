@@ -20,10 +20,6 @@ class _FakeWatchdog:
         self.calls.append("start")
         return self.config_enabled
 
-    def ready(self, status: str) -> bool:
-        self.calls.append(f"ready:{status}")
-        return True
-
     async def stop(self) -> None:
         self.calls.append("stop")
 
@@ -45,7 +41,40 @@ def test_runner_starts_watchdog_only_after_running(monkeypatch):
 
     watchdog = _FakeWatchdog.instances[-1]
     assert watchdog.config_enabled is True
-    assert watchdog.calls[0] == "start"
-    assert len(watchdog.calls) == 2 and watchdog.calls[1].startswith("ready:")
+    assert watchdog.calls == ["start"]
 
 
+
+
+def test_required_ready_notification_retries_before_returning(monkeypatch):
+    from gateway import systemd_notify
+
+    monkeypatch.setenv("NOTIFY_SOCKET", "/test/notify")
+    messages = []
+    replies = iter((False, True))
+
+    def notify(message):
+        messages.append(message.splitlines()[0])
+        return next(replies)
+
+    monkeypatch.setattr(systemd_notify, "notify", notify)
+    systemd_notify.require_ready_notification()
+    assert messages == ["READY=1", "READY=1"]
+
+
+def test_required_ready_notification_exits_after_three_failures(monkeypatch):
+    import pytest
+    from gateway import systemd_notify
+
+    monkeypatch.setenv("NOTIFY_SOCKET", "/test/notify")
+    messages = []
+    monkeypatch.setattr(systemd_notify, "notify", lambda message: messages.append(message) or False)
+
+    def fake_exit(status):
+        raise SystemExit(status)
+
+    monkeypatch.setattr(systemd_notify.os, "_exit", fake_exit)
+    with pytest.raises(SystemExit) as exc_info:
+        systemd_notify.require_ready_notification()
+    assert exc_info.value.code == 75
+    assert len(messages) == 3

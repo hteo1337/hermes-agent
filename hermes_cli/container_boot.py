@@ -278,8 +278,12 @@ def _foreground_gateway_profile(argv: Sequence[str], hermes_home: Path) -> str |
 
     from gateway.status import looks_like_gateway_command_line
     from hermes_cli._parser import gateway_run_no_supervise, scan_profile_flag_quietly
+    from hermes_cli.gateway_startup_deadline import startup_environment
+    from hermes_cli.profiles import get_active_profile, validate_profile_name
+    from hermes_startup_deadline import gateway_entry
+
     args = _strip_container_argv_prefix(argv)
-    if not looks_like_gateway_command_line(shlex.join(["hermes", *args])):
+    if gateway_entry(args) != "run" or not looks_like_gateway_command_line(shlex.join(["hermes", *args])):
         return None
     scanned = scan_profile_flag_quietly(args)
     if scanned is None:  # an invalid -p: the CMD exits 2 itself and runs no gateway
@@ -288,12 +292,18 @@ def _foreground_gateway_profile(argv: Sequence[str], hermes_home: Path) -> str |
     if index is not None:  # stripped before argparse, as main._apply_profile_override does
         args = args[:index] + args[index + consumed:]
     # Bare `gateway` also runs, but only `gateway run` takes `--no-supervise`.
-    if not gateway_run_no_supervise(args) and os.environ.get("HERMES_GATEWAY_NO_SUPERVISE", "").lower() not in ("1", "true", "yes"):
+    profile = profile or get_active_profile(hermes_home)
+    try:
+        validate_profile_name(profile)
+    except ValueError:
         return None
-    if profile is not None:
+    home = hermes_home if profile == "default" else hermes_home / "profiles" / profile
+    if gateway_run_no_supervise(args):
         return profile
-    from hermes_cli.profiles import get_active_profile
-    return get_active_profile(hermes_home)
+    env = startup_environment(home)
+    if env.get("HERMES_GATEWAY_NO_SUPERVISE", "").lower() in ("1", "true", "yes"):
+        return profile
+    return None
 
 
 def _is_dashboard_container(argv: Sequence[str]) -> bool:

@@ -28,6 +28,19 @@ def notify(message: str) -> bool:
         return False
 
 
+def require_ready_notification() -> None:
+    """A notify-mode owner must announce readiness before publishing admission."""
+    if not _notify_socket():
+        return
+    for _ in range(3):
+        if notify("READY=1\nSTATUS=Hermes Gateway running"):
+            return
+    from hermes_startup_deadline import claim_expiry
+
+    if claim_expiry():
+        os._exit(75)
+
+
 def extend_start_timeout(seconds: float) -> bool:
     """Ask systemd for ``seconds`` more start time (from now) while a Type=notify boot is still progressing.
     A non-finite budget (an ``inf`` connect-timeout override) sends nothing rather than raising mid-boot."""

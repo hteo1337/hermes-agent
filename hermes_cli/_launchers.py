@@ -26,6 +26,7 @@ from pm.environments import owning_home_root, payload_command_dir, store_root
 # ``sys`` attribute a launcher sets before ``import hermes_bootstrap``: pin HERMES_HOME to the
 # install's default root once the launch-time repair ran (``hermes_bootstrap._pin_launcher_home``).
 PIN_DEFAULT_HOME_FLAG = "_hermes_pin_default_home"
+LAUNCHER_CLASSIFIED_SOURCE = "os.environ['_HERMES_LAUNCHER_CLASSIFIED'] = str(os.getpid()); "
 
 
 def _inline_string_literal(value: str) -> str:
@@ -36,14 +37,43 @@ def _inline_string_literal(value: str) -> str:
     return "'" + escaped.replace("'", "\\x27").replace('"', "\\x22") + "'"
 
 
+def startup_deadline_source(module, *, conditional=False, allow_missing=False):
+    if allow_missing:
+        # Persisted launchers also run a checkout restored to a release before the gate existed.
+        source = (
+            "try:\n"
+            "    import hermes_startup_deadline as _startup_deadline\n"
+            "except ModuleNotFoundError as exc:\n"
+            "    if exc.name != 'hermes_startup_deadline':\n"
+            "        raise\n"
+            "else:\n"
+            f"    if _startup_deadline.gateway_entry(sys.argv[1:], {module}):\n"
+            "        _startup_deadline.arm()\n"
+        )
+        return f"exec({_inline_string_literal(source)}); "
+    # The bundle template also runs standalone tools and test payloads.
+    if conditional:
+        return (
+            "set(sys.argv[1:]).intersection(('gateway','--gateway','--run-module')) and "
+            "(_startup_deadline := __import__('hermes_startup_deadline')).gateway_entry(sys.argv[1:]) and "
+            "_startup_deadline.arm(); "
+        )
+    return (
+        "import hermes_startup_deadline as _startup_deadline; "
+        f"_startup_deadline.gateway_entry(sys.argv[1:], {module}) and "
+        "_startup_deadline.arm(); "
+    )
+
+
 def runtime_command(repo_root: Path, args=(), *, module: str = "hermes_cli.main",
                     code: str | None = None, python: str | Path | None = None,
-                    home: str | Path | None = None) -> list[str]:
+                    home: str | Path | None = None, _legacy_inline: bool = False) -> list[str]:
     """An installation-bound command, safe to persist across dependency GC.
 
     Store Python owns the ABI; bootstrap selects and leases dependencies at
     child start. Nix and developer interpreters retain their external owner.
     No selected generation or ambient PYTHONPATH is captured in the command.
+    _legacy_inline renders the pre-deadline format for service identity checks.
     """
     root = Path(repo_root).resolve()
     python = python or resolve_store_python(root) or Path(sys.executable)
@@ -64,7 +94,10 @@ def runtime_command(repo_root: Path, args=(), *, module: str = "hermes_cli.main"
         "os.environ.pop('PYTHONHOME', None); os.environ.pop('PYTHONPATH', None); "
         "os.environ.pop('VIRTUAL_ENV', None); "
         f"sys.path.insert(0, {_inline_string_literal(str(root))}); "
+        + (startup_deadline_source(_inline_string_literal(module), allow_missing=True)
+           if not _legacy_inline and code is None and module in {"hermes_cli.main", "gateway.run", "cli"} else "")
         + pin
+        + ("" if _legacy_inline else LAUNCHER_CLASSIFIED_SOURCE)
         + "import hermes_bootstrap; "
         + settle
         + entry
@@ -502,6 +535,7 @@ def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> s
         "os.environ.pop('PYTHONHOME', None)\n"
         "os.environ.pop('PYTHONPATH', None)\n"
         f"sys.path.insert(0, {root!r})\n"
+        + (startup_deadline_source(repr(module), allow_missing=True) + "\n" if name == "hermes" else "")
         + closure_repair +
         "if sys.argv[1:2] == ['--print-runtime-command']:\n"
         "    sys.dont_write_bytecode = True\n"
@@ -520,6 +554,7 @@ def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> s
         f"    print_runtime_command(Path({root!r}), sys.argv[2:])\n"
         "    sys.exit(0)\n"
         f"sys.{PIN_DEFAULT_HOME_FLAG} = True\n"
+        + LAUNCHER_CLASSIFIED_SOURCE.rstrip() + "\n"
         "try:\n"
         "    import hermes_bootstrap\n"
         "except Exception:\n"

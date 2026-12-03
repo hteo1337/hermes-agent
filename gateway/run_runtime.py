@@ -695,8 +695,18 @@ def publish_gateway_runtime_ready(runner):
     descriptor = runner.session_runtime_descriptor
     if runner.session_api.task.done() or not runner._running or runner._draining:
         raise RuntimeError('gateway stopped before session API readiness')
+    from gateway.systemd_notify import require_ready_notification
+    from hermes_startup_deadline import commit_ready, log_ready, readiness_eligible
+
+    if not readiness_eligible():
+        raise RuntimeError('gateway startup expired before notification')
+    require_ready_notification()
+    if not commit_ready():
+        raise RuntimeError('gateway startup expired before publication')
     descriptor.update(state='ready', capabilities=[
         'session-authority-v1', 'durable-admission-v1', 'event-replay-v1'])
+
+    log_ready()
     from gateway.session_hosted_service import start_ready_hosted_services
     start_ready_hosted_services(runner)
 
