@@ -226,7 +226,7 @@ test('a stale owner this window restarts is attached in its restart wait before 
   // `hermes gateway restart` waits for the old owner to exit; a turn parked on approval/clarify
   // there waits for an answer only this window can give. Awaiting the restart first deadlocked both.
   const { createStaleGatewayRestarter } = await import('./local-gateway')
-  const endpoint = { profile_id: '/h', instance_id: 'old', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none', code_sha: 'old' }
+  const endpoint = { profile_id: '/h', instance_id: 'old', pid: 321, start_time: 12345, authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none', code_sha: 'old' }
   let finishRestart = () => {}
   const restarted: string[] = []
   const restartStale = createStaleGatewayRestarter(owner => { restarted.push(owner)
@@ -323,7 +323,7 @@ test('a ready owner running other code than this Hermes is restarted once, then 
   // After `hermes update` the live gateway still serves the old code and answers model calls
   // 503 "Restart required"; attaching to it on every dial pinned the user to it forever.
   const { createStaleGatewayRestarter } = await import('./local-gateway')
-  const endpoint = { profile_id: '/h/profiles/w', control_home: '/h', instance_id: 'old', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none', code_sha: 'OLD' }
+  const endpoint = { profile_id: '/h/profiles/w', control_home: '/h', instance_id: 'old', pid: 321, start_time: 12345, authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none', code_sha: 'OLD' }
   const answers = [{ ...endpoint, code_sha: 'old' }, { ...endpoint, instance_id: 'new', code_sha: 'new' }, endpoint, endpoint]
   const restarted: string[] = []
   const restartStale = createStaleGatewayRestarter(async owner => { restarted.push(owner) }, () => undefined)

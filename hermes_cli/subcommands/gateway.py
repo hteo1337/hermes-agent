@@ -192,6 +192,11 @@ def build_gateway_parser(
     _flag(gateway_restart, "--detach", help=(
         "Without an installed service, start the replacement in the background (as `gateway ensure` "
         "does) instead of in this terminal; used by apps that run the restart as a short-lived client"))
+    gateway_restart.add_argument(
+        "--expected-owner", nargs=2, type=int, metavar=("PID", "START_TIME"),
+        help="Restart only this ready gateway incarnation from the ensure endpoint. "
+             "Requires --detach. A changed or unverifiable owner prints owner_changed and exits 8.",
+    )
     _add_compat_platform_flag(gateway_restart)
 
     gateway_status = gateway_subparsers.add_parser("status", help="Show gateway status")

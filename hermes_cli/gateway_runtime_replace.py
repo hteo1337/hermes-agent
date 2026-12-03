@@ -68,15 +68,24 @@ def _within_install(home: Path, root: Path) -> bool:
 
 
 def _verified_owner(control: Path, payload: dict) -> tuple[int, Any] | str:
-    from gateway.status import _GATEWAY_KIND, _pid_exists, get_process_start_time, start_time_fingerprints_match
     protocol = payload.get("runtime_protocol")
     if type(protocol) is int and protocol > 1:
         return "owner_newer"
-    if not _within_install(control, _install_root()) or not _same(payload.get("hermes_home"), control):
-        return "foreign_install"
     # Discovery can race a replacement that binds the same control route.
+    owner = verify_local_owner(control, payload)
+    if owner == "foreign_install":
+        return owner
     if payload.get("state") == "starting" or (type(protocol) is int and protocol == 1):
         return "owner_changed"
+    return owner
+
+
+def verify_local_owner(control: Path, payload: dict) -> tuple[int, int] | str:
+    """Verify that the control reply names a live gateway inside this install."""
+    from gateway.status import _GATEWAY_KIND, _pid_exists, get_process_start_time, start_time_fingerprints_match
+
+    if not _within_install(control, _install_root()) or not _same(payload.get("hermes_home"), control):
+        return "foreign_install"
     pid, recorded = payload.get("pid"), payload.get("start_time")
     if (payload.get("kind") != _GATEWAY_KIND or type(pid) is not int or pid <= 1
             or pid in {os.getpid(), os.getppid()} or recorded is None or not _pid_exists(pid)):

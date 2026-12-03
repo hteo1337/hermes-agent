@@ -5352,6 +5352,10 @@ def _restart_all_as_host(owner, system: bool, detach: bool = False, owe_online_n
 
 def _cmd_restart(args):
     _refuse_from_inside_gateway("restart", "restart loops")
+    if getattr(args, "expected_owner", None) is not None:
+        from hermes_cli.gateway_supervised_restart import restart_expected_owner
+        restart_expected_owner(args)
+        return
     from hermes_cli.gateway_profile_lifecycle import profile_lifecycle
     if profile_lifecycle("restart", args):
         return
