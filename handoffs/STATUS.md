@@ -1,8 +1,7 @@
 # TH1-2662 STATUS
-- PR 7 blocking ownership-probe fix is local on bc4973d520b.
-- Guarded restart exits 8 (owner_changed) before writing a stop marker when launchctl or systemctl ownership is unresolved.
-- An unloaded launchd job and a systemctl diagnostic confirming no systemd manager allow standalone restart. Existing probe callers retain their default behavior.
-- Requested 7-file run on macOS: 84 passed, 6 skipped, 0 failed, 1 setup error (sandbox denied loopback bind). The three restart/lifecycle files had 36 passed and 6 skipped.
-- Expanded 13-file run: 218 passed, 22 skipped, 10 failed, 2 errors. Failures hit process inspection and real-Hermes-home guards; the Windows migration fixture also hit the loopback restriction.
-- Tests used the existing isolated Python runner shim and mocked ownership commands. No live gateway verification ran.
-- Next: include the local patch in PR 7 after review. Runtime model: gpt-6.2-sol.
+- Done: guarded `gateway restart --detach --expected-owner PID START_TIME`; Desktop passes the stale snapshot identity and fails closed on old CLIs. PR 7 against base/v0.23.4.
+- Head before this note: b2c3ec8d173 (round 4: launchctl/systemctl probe failure exits 8 before any marker).
+- Review: Sol gpt-6.2-sol APPROVE on b2c3ec8d173; security-auditor PASS. Sol finding 1 (Desktop follow-up `ensure`) split to TH1-3142.
+- Verification: run_tests.sh 12 files 212 passed / 9 failed / 14 skipped, the 9 identical on bc4973d520b (home-I/O guard); vitest electron 60 passed / 1 skipped; isolated real path wrong fingerprint exit 8 zero stops, match exit 0 PID 76159 -> 81689. Live gateway untouched.
+- Next: Teo merges (security lane). Then deploy to m5, m4, studio, WSL, rebuild m5 Desktop, remove worktree and branch.
+- Open: macOS check-to-kill PID-reuse window stays documented, not closed.
