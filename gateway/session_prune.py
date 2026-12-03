@@ -104,7 +104,8 @@ async def run_scheduled_cron_prune(runner, days):
     from gateway.session_runtime_workers import track_mutation
     from persistence.authority.vocabulary import RETRY_HORIZON_S
     from persistence.housekeeping.maintenance import PruneCriteria
-    from session_retention import after_sessions_removed
+    from persistence.gateway.routing import DEFAULT_ROUTE_NAMESPACES
+    from session_retention import after_cron_prune
 
     authority = authority_for_home(runner, get_hermes_home())
     if authority is None or getattr(authority, 'retiring', False) or getattr(runner, '_draining', False):
@@ -129,7 +130,7 @@ async def run_scheduled_cron_prune(runner, days):
             older_than_days=None, source='cron',
             criteria=PruneCriteria(last_active_before=cutoff, ended_before=cutoff),
             exclude_active_write_guards=True, media_root=media_root,
-            batch_size=CRON_PRUNE_BATCH_SIZE, routing_namespace='main' if shared_index else None,
+            batch_size=CRON_PRUNE_BATCH_SIZE, routing_namespaces=DEFAULT_ROUTE_NAMESPACES if shared_index else None,
             before_commit=strip_mirror)
 
     async def apply():
@@ -138,8 +139,7 @@ async def run_scheduled_cron_prune(runner, days):
             routes.retire_runtime_sessions(outcome.deleted_ids, launch_routes_only=shared_index)
             retire_live_sessions(authority, outcome.deleted_ids, routes_already_retired=True)
             logging.getLogger(__name__).info("Cron retention pruned %d ended sessions", outcome.count)
-        await asyncio.to_thread(
-            after_sessions_removed, store, store.scope.profile_dir, outcome.deleted_ids,
-            reason='prune', sessions_dir=routes.sessions_dir)
+            await asyncio.to_thread(
+                after_cron_prune, store, store.scope.profile_dir, outcome, sessions_dir=routes.sessions_dir)
 
     await asyncio.shield(track_mutation(authority, apply()))

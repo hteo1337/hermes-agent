@@ -247,9 +247,11 @@ class SQLiteAdmissionRepository:
         with refused():
             return media.settled_media(self._store.holder())
 
-    def retired_candidates(self, kind: Literal["media", "spillover"]) -> list[tuple[str, Any]]:
+    def retired_candidates(self, kind: Literal["media", "spillover"], *,
+                           current_keys: frozenset[str] = frozenset(), backlog_limit: int | None = None) -> list[tuple[str, Any]]:
         with refused():
-            return media.retired_candidates(self._store.holder(), kind)
+            return media.retired_candidates(self._store.holder(), kind, current_keys=current_keys,
+                                            backlog_limit=backlog_limit)
 
 
 register_repository("admissions", SQLiteAdmissionRepository, {"durable_admissions": True})

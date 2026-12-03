@@ -128,10 +128,11 @@ class PruneCandidate:
 
 @dataclass(frozen=True, slots=True)
 class PruneResult:
-    """Outcome of ``prune_sessions``: the count and the deleted ids."""
+    """Outcome of ``prune_sessions``, including artifact candidate keys for a bounded pass."""
 
     count: int
     deleted_ids: tuple[SessionId, ...] = ()
+    artifact_keys: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,8 +311,8 @@ class SessionMaintenance(Protocol):
 
     def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False,
                        media_root: str, batch_size: Optional[int] = None,
-                       routing_namespace: Optional[str] = None, before_commit: Optional[Callable[[tuple[SessionId, ...]], None]] = None) -> PruneResult:
-        """Delete the ended rows the whole-lineage selection matches, in one write: a compression ancestor is kept while any continuation after it is not selected; with ``exclude_active_write_guards`` a row under a live turn lease or compression lock is skipped (expired guards are reclaimed); a row whose ledger holds work is skipped; deleted ids are retired. Children of deleted rows are detached, never cascaded. A bounded batch keeps complete lineages together and bounds tombstone writes. Set routing_namespace to limit route removal in a shared index. An optional idempotent before_commit callback runs after deletion SQL, before the transaction commits. ``criteria.include_open`` raises ``ValueError``. ``media_root`` as for ``SessionRepository.delete``."""
+                       routing_namespaces: Optional[frozenset[str]] = None, before_commit: Optional[Callable[[tuple[SessionId, ...]], None]] = None) -> PruneResult:
+        """Delete the ended rows the whole-lineage selection matches, in one write: a compression ancestor is kept while any continuation after it is not selected; with ``exclude_active_write_guards`` a row under a live turn lease or compression lock is skipped (expired guards are reclaimed); a row whose ledger holds work is skipped; deleted ids are retired. Children of deleted rows are detached, never cascaded. A bounded batch keeps complete lineages together, bounds tombstone writes, and returns the retired artifact candidate keys. Set routing_namespaces to limit route removal in a shared index. An optional idempotent before_commit callback runs after deletion SQL, before the transaction commits. ``criteria.include_open`` raises ``ValueError``. ``media_root`` as for ``SessionRepository.delete``."""
         ...
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:

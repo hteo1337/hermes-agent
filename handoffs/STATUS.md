@@ -1,8 +1,8 @@
 # TH1-2664 status
-- Branch `dispatch/TH1-2664` is based on `c8e9e672b09`. The implementation and tests are in the worktree for the lead's commit.
-- Opt in with `sessions.cron_retention_days: 7`. The hourly pass has a seven-day minimum and deletes up to 128 complete eligible cron session rows.
-- The worker commits session and policy retirement after removing targeted mirror routes. The owner retires live state before artifact cleanup.
-- Temporary-home housekeeping reduced sessions and local policies from 10 to 9 each. After expiry, the modified and base importers kept the Telegram fallback route and did not revive the deleted route.
-- Verification gave 769 passes, one skip, and five sandbox blocks reproduced on base across 66 files. Another 21 prune and CLI checks passed. The new regression fails on base as expected.
-- See `DESIGN-TH1-2664.md` for the supported profiles, previous-release source comparison, and filesystem crash limits.
-- Lead handoff covers the commit, review, and rollout.
+- Round 1 fixes are in the `dispatch/TH1-2664` worktree on `68031271adf` for PR #9. The lead owns the commit and review follow-up.
+- Legacy same-key resets stay whole. Multiplex retirement strips both default aliases from runtime, SQLite, and the mirror, and the current importer fences both.
+- Manual prune preserves transcripts on media failure. Scheduled cleanup collects current artifacts plus up to 128 older entries per queue and skips artifact work on empty passes.
+- All four regressions fail on the original HEAD and pass in the fixed related run. The manual failure regression also passes on the pre-feature base.
+- The multiplex probe retired the legacy alias and reclaimed its fence. Both fixed and base cold starts loaded only the Telegram fallback route.
+- Related runs reported 799 and 28 passes, one skip, and five known sandbox failures (four loopback binds and one guarded child kill). All 12 cron and idle-task checks passed in a serial rerun with retries disabled.
+- Verification commands and output are under `.th1-2664-scratch/round1-*`. The design and operating limits are in `DESIGN-TH1-2664.md`.

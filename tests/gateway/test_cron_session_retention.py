@@ -50,16 +50,16 @@ def owner(tmp_path, monkeypatch):
 
 
 def seed(store, sid, *, source='cron', ended_days=9, active_days=10,
-         end_reason='finished', parent=None, pinned=False):
+         end_reason='finished', parent=None, pinned=False, session_key=None):
     holder = raw_holder(store)
     now = time.time()
     store.sessions.create(NewSession(sid, source))
     holder._execute_write(lambda conn: conn.execute(
         'UPDATE sessions SET started_at=?, last_activity_at=?, ended_at=?, end_reason=?, '
-        'parent_session_id=?, pinned=? WHERE id=?',
+        'parent_session_id=?, pinned=?, session_key=? WHERE id=?',
         (now - 20 * DAY, now - active_days * DAY,
          None if ended_days is None else now - ended_days * DAY,
-         None if ended_days is None else end_reason, parent, pinned, sid),
+         None if ended_days is None else end_reason, parent, pinned, session_key, sid),
     ))
     store.state_meta.set(POLICY_PREFIX + sid, json.dumps(
         {'session_id': sid, 'entry': {'session_id': sid}, 'lineage': [sid]}))
@@ -199,7 +199,7 @@ async def test_mirror_failure_aborts_prune_and_cleanup_failure_retires_runtime(o
     transcript = sessions_dir / 'old.jsonl'
     transcript.touch()
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise OSError('media unavailable')
 
     monkeypatch.setattr(session_retention, 'collect_retired_media', fail)
@@ -211,3 +211,96 @@ async def test_mirror_failure_aborts_prune_and_cleanup_failure_retires_runtime(o
     assert route('old') not in json.loads(mirror.read_text())
     assert not transcript.exists()
     assert not authority.retired_routes and not authority._local_prefill
+
+
+@pytest.mark.asyncio
+async def test_cron_retention_keeps_markerless_same_key_reset_lineage(owner):
+    runner, store, _ = owner
+    key = route('reset')
+    seed(store, 'parent', end_reason='session_reset', session_key=key)
+    seed(store, 'child', parent='parent', ended_days=None, session_key=key)
+
+    await tick(runner)
+
+    assert store.sessions.get('parent') is not None
+    assert store.sessions.get('child').parent_session_id == 'parent'
+
+
+@pytest.mark.asyncio
+async def test_cron_retention_retires_default_alias_routes(owner):
+    runner, store, sessions_dir = owner
+    routes = runner.session_store
+    routes.config.multiplex_profiles = True
+    seed(store, 'old')
+    mirror = write_mirror(sessions_dir, 'old', 'telegram-fallback')
+    data = json.loads(mirror.read_text())
+    alias = 'agent:default:local:old'
+    cached_alias = 'agent:default:local:cached'
+    secondary = 'agent:secondary:local:old'
+    entry = data.pop(route('old'))
+    for key in (alias, cached_alias, secondary):
+        data[key] = {**entry, 'session_key': key}
+    mirror.write_text(json.dumps(data))
+    store.routing.upsert_routing_entry(cached_alias, json.dumps(data[cached_alias]),
+                                       routing_scope=routes._routing_scope())
+    routes._entries = {key: SessionEntry.from_dict(data[key]) for key in (alias, cached_alias, secondary)}
+
+    await tick(runner)
+
+    assert store.sessions.get('old') is None
+    assert set(json.loads(mirror.read_text())) == {'_README', route('telegram-fallback'), secondary}
+    assert set(routes._entries) == {secondary}
+    assert cached_alias not in store.routing.load_routing_entries(routing_scope=routes._routing_scope())
+    assert store.routing.route_retired(alias, json.dumps(data[alias]))
+    assert not store.routing.route_retired(secondary, json.dumps(data[secondary]))
+
+
+@pytest.mark.asyncio
+async def test_manual_prune_keeps_transcript_on_media_failure(owner, monkeypatch):
+    from gateway.session_prune import _apply
+    import session_retention
+
+    runner, store, sessions_dir = owner
+    (store.scope.profile_dir / 'config.yaml').write_text('{}')
+    seed(store, 'old')
+    transcript = sessions_dir / 'old.jsonl'
+    transcript.touch()
+
+    def fail(*args, **kwargs):
+        raise OSError('media unavailable')
+
+    monkeypatch.setattr(session_retention, 'collect_retired_media', fail)
+    with pytest.raises(OSError, match='media unavailable'):
+        await _apply(runner.session_authority, {'source': 'cron', 'older_than_days': 1}, None)
+    assert store.sessions.get('old') is None
+    assert transcript.exists()
+
+
+@pytest.mark.asyncio
+async def test_cron_retention_bounds_artifact_backlog_and_prioritizes_current(owner, monkeypatch):
+    import session_retention
+    from persistence.sqlite.conversation._store.media import SPILLOVER_PREFIX
+
+    runner, store, sessions_dir = owner
+    monkeypatch.setattr(session_retention, 'CRON_ARTIFACT_BACKLOG_LIMIT', 2, raising=False)
+    spill_dir = sessions_dir.parent / 'cache' / 'spillover'
+    spill_dir.mkdir(parents=True)
+    backlog = [spill_dir / f'backlog-{i}.txt' for i in range(5)]
+    for path in backlog:
+        path.touch()
+        store.state_meta.set(SPILLOVER_PREFIX + path.name, json.dumps(path.name))
+
+    await tick(runner)
+    assert all(path.exists() for path in backlog)
+
+    seed(store, 'old')
+    current = spill_dir / 'newly-retired.txt'
+    current.touch()
+    pointer = _build_persisted_message(preview='preview', has_more=True, original_size=150000, file_path=str(current))
+    seed_messages(store, 'old', {'role': 'tool', 'content': pointer, 'timestamp': time.time() - 10 * DAY})
+
+    await tick(runner)
+
+    assert store.sessions.get('old') is None
+    assert not current.exists()
+    assert sum(path.exists() for path in backlog) == 3

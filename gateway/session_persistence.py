@@ -11,7 +11,7 @@ import json
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
-from persistence.gateway.routing import route_namespace
+from persistence.gateway.routing import DEFAULT_ROUTE_NAMESPACES, route_namespace
 from utils import atomic_json_write
 
 if TYPE_CHECKING:
@@ -80,13 +80,13 @@ class SessionPersistenceMixin:
                     for sid in targets & pending.keys():
                         pending[sid] = getattr(self, "_routing_generation", 0)
             for key, entry in list(self._entries.items()):
-                if entry.session_id in targets and (not launch_routes_only or route_namespace(key) == "main"):
+                if entry.session_id in targets and (not launch_routes_only or route_namespace(key) in DEFAULT_ROUTE_NAMESPACES):
                     del self._entries[key]
             for sid in targets:
                 self._session_owner_hints.pop(sid, None)
 
     def _cron_owns_route(self, key):
-        return not getattr(self.config, "multiplex_profiles", False) or route_namespace(key) == "main"
+        return not getattr(self.config, "multiplex_profiles", False) or route_namespace(key) in DEFAULT_ROUTE_NAMESPACES
 
     def commit_cron_prune(self, prune):
         """Serialize rollback-safe mirror removal with both kinds of routing save."""

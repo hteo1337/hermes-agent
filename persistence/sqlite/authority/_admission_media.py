@@ -111,12 +111,21 @@ def record_retired_media(holder, references):
     holder._execute_write(lambda conn: retire_media(conn, {'attachments_v1': {'media': list(references)}}, media_root=None))
 
 
-def retired_candidates(holder, kind):
+def retired_candidates(holder, kind, *, current_keys, backlog_limit):
     from ..conversation._store.media import PREFIX, SPILLOVER_PREFIX
+    prefix = PREFIX if kind == 'media' else SPILLOVER_PREFIX
+    bounds = prefix_range(prefix)
+    # Primary-key range, not LIKE: the common no-candidate case costs one index probe.
+    scan = 'SELECT key,value FROM state_meta WHERE key>=? AND key<?'
     with holder._read_ctx() as conn:
-        # Primary-key range, not LIKE: the common no-candidate case costs one index probe.
-        rows = conn.execute('SELECT key,value FROM state_meta WHERE key>=? AND key<?',
-                            prefix_range(PREFIX if kind == 'media' else SPILLOVER_PREFIX)).fetchall()
+        if backlog_limit is None:
+            rows = conn.execute(scan, bounds).fetchall()
+        else:
+            keys = json.dumps(sorted(key for key in current_keys if key.startswith(prefix)))
+            rows = conn.execute('SELECT key,value FROM state_meta WHERE key IN (SELECT value FROM json_each(?))',
+                                (keys,)).fetchall()
+            rows += conn.execute(scan + ' AND key NOT IN (SELECT value FROM json_each(?)) ORDER BY key LIMIT ?',
+                                 (*bounds, keys, backlog_limit)).fetchall()
     return [(key, json.loads(raw)) for key, raw in rows]
 
 

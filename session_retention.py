@@ -24,6 +24,8 @@ logger = logging.getLogger("hermes_state")
 #: The automatic VACUUM runs only when more than this fraction of the store's pages is free.
 AUTO_VACUUM_MIN_FREELIST_RATIO = 0.25
 
+CRON_ARTIFACT_BACKLOG_LIMIT = 128
+
 
 def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessions_dir=None):
     """Fire ``on_session_delete`` after a committed delete or deliberate archive.
@@ -64,12 +66,12 @@ def remove_session_files(sessions_dir: Optional[Path], session_id: str) -> None:
         SessionArtifacts(sessions_dir).remove_for((SessionId(session_id),))
 
 
-def collect_retired_spillover(store, store_home) -> None:
+def collect_retired_spillover(store, store_home, **selection) -> None:
     """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. Unknown reference set for a directory: keep its files and candidates."""
     from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR
     from tools.tool_result_storage import referenced_spillover_names
     by_dir: dict[str, list[tuple[str, str]]] = {}
-    for key, ref in store.admissions.retired_candidates("spillover"):
+    for key, ref in store.admissions.retired_candidates("spillover", **selection):
         subdir, name = (PRUNED_SUBDIR, ref[len(PRUNED_SUBDIR) + 1:]) if ref.startswith(PRUNED_SUBDIR + "/") else (SPILLOVER_SUBDIR, ref)
         by_dir.setdefault(subdir, []).append((key, name))
     done = []
@@ -88,11 +90,11 @@ def collect_retired_spillover(store, store_home) -> None:
         store.admissions.drop_retired_candidates(done)
 
 
-def collect_retired_media(store, store_home) -> None:
+def collect_retired_media(store, store_home, **selection) -> None:
     """Release retired media candidates no admission or retained transcript row owns, and drop the candidates whose file is gone; spillover candidates first. Synchronous store reads and writes: async callers run it off the event loop."""
     from gateway.session_ingress_media import release_unheld_media
-    collect_retired_spillover(store, store_home)
-    rows = store.admissions.retired_candidates("media")
+    collect_retired_spillover(store, store_home, **selection)
+    rows = store.admissions.retired_candidates("media", **selection)
     if rows:
         release_unheld_media(store, [reference for _key, reference in rows])
         gone = [key for key, reference in rows if not Path(reference["path"]).exists()]
@@ -104,10 +106,19 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
                            sessions_dir: Optional[Path] = None) -> None:
     """The work a delete or prune runs after its write commits, in order: the plugin hook over *removed_ids*, retired-media collection (also when nothing was removed), then the transcript files of every removed id under *sessions_dir*."""
     emit_session_deleted(store_home, removed_ids, reason=reason, primary=primary, sessions_dir=sessions_dir)
+    collect_retired_media(store, store_home)
+    for session_id in removed_ids:
+        remove_session_files(sessions_dir, session_id)
+
+
+def after_cron_prune(store, store_home, outcome, *, sessions_dir: Path) -> None:
+    """Clean this pass's artifacts and a fixed allowance of older candidates."""
+    emit_session_deleted(store_home, outcome.deleted_ids, reason='prune', sessions_dir=sessions_dir)
     try:
-        collect_retired_media(store, store_home)
+        collect_retired_media(store, store_home, current_keys=outcome.artifact_keys,
+                              backlog_limit=CRON_ARTIFACT_BACKLOG_LIMIT)
     finally:
-        for session_id in removed_ids:
+        for session_id in outcome.deleted_ids:
             remove_session_files(sessions_dir, session_id)
 
 

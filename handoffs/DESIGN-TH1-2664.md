@@ -24,14 +24,17 @@ the default launch profile of a multiplexed gateway.
 2. **Artifact ownership.** The delete transaction records spill and media
    candidates before dropping transcript pointers. The manual prune
    collector checks surviving references before unlinking. The integration
-   fixture deletes an exclusive spill and preserves a shared one. Artifact
-   collection runs on subsequent passes even when zero rows qualify.
+   fixture deletes an exclusive spill and preserves a shared one. The
+   transaction returns the artifact candidate keys for the deleted sessions.
+   A nonempty pass collects those candidates plus up to 128 older entries
+   per media and spillover queue. Empty passes skip artifact collection.
 3. **Live state.** The committed IDs go back to the owner loop before the
    cleanup hook or collector can raise. The owner retires the routing cache,
    policies, and runtime state. Transcript removal runs in a `finally`
    block so a media collection exception cannot skip it. The failure test
    verifies committed deletion, retirement of route and cached runtime
-   state, and transcript removal after an injected media error.
+   state, and transcript removal after an injected media error. Manual prune
+   still leaves transcripts when media collection raises.
 4. **Route revival.** After the deletion SQL succeeds, but before commit,
    the worker atomically strips just the selected IDs' routes from the
    existing mirror. It holds the routing save lock through commit. The
@@ -42,8 +45,10 @@ the default launch profile of a multiplexed gateway.
    ages out and reclaims the fence, then opens a fresh SessionStore.
 5. **Fallback preservation.** The scrub edits the existing mirror directly.
    It preserves metadata and all other IDs, including a Telegram route that
-   has no session row. With a shared index it touches only the launch
-   namespace. Legacy import behavior is unchanged.
+   has no session row. With a shared index, runtime, SQLite, and mirror
+   retirement cover both default namespaces, `main` and `default`. The current
+   importer honors own-session fences for both. The base importer relies on
+   removal of both aliases from the mirror and SQLite.
 6. **Bounded writes.** A pass deletes at most 128 session rows, with
    independent 128-entry budgets for each legacy tombstone stamp queue,
    admission and worker expiry queue, and session and route fence expiry
@@ -53,8 +58,9 @@ the default launch profile of a multiplexed gateway.
 
 Eligibility and guard checks run inside the write transaction. Live or
 unknown work, active automation, turn leases, compression locks, open and
-pinned rows all block selection. Reset/compression edges and policy receipt
-membership are combined before budgeting, so an ineligible or oversized
+pinned rows all block selection. Reset edges, including legacy markerless
+same-key resets, compression edges, and policy receipt membership are
+combined before budgeting, so an ineligible or oversized
 lineage remains whole. Archived status does not affect eligibility. Local
 policy receipts leave with the rows. Compact terminal retry evidence follows
 the existing separate expiry rules.
@@ -79,9 +85,9 @@ and blocked DNS prevented a full RC startup.
 
 ## Limits
 
-The cap bounds selected sessions and tombstone entries. Initial eligibility,
-receipt and route scans, transcript size, and the mirror rewrite still
-depend on store size. This feature frees SQLite pages for reuse and does
+The caps bound selected sessions, older artifact candidates, and tombstone
+entries. Eligibility, receipt and route scans, reference checks, transcript
+size, and the mirror rewrite still depend on store size. This feature frees SQLite pages for reuse and does
 not run VACUUM or close stale open sessions.
 
 SQLite and the mirror cannot share a filesystem transaction. A process
@@ -112,19 +118,6 @@ then started fresh importers. The fixture did not start a system service.
 - The integration regression fails on base at the assertion that the old
   session was removed.
 
-Commands from the verified source archives through the temporary interpreter wrapper
-
-```sh
-HERMES_PYTHON=/tmp/th12664-python scripts/run_tests.sh -j 12 \
-  tests/contracts/housekeeping/ tests/persistence_sqlite/authority/ \
-  tests/gateway/test_session_db_recovery.py tests/test_session_spillover_cleanup.py \
-  tests/gateway/test_cron_session_retention.py tests/gateway/test_session.py \
-  tests/gateway/test_secondary_route_fence_scope.py \
-  tests/gateway/test_plugin_idle_task_housekeeping.py tests/ci/test_docs_drift.py
-HERMES_PYTHON=/tmp/th12664-python scripts/run_tests.sh -j 1 \
-  tests/gateway/test_cron_session_retention.py -k live_cron_retention_and_restart
-```
-
 The real-path commands used the regression's seed and sweep scenario and
 separate processes for the two cold starts. From the working directory:
 
@@ -147,3 +140,11 @@ The 66-file selection plus serial reruns of coordination and secondary routing y
 loopback binds and one guarded child kill). The additional SQLite prune and
 owner CLI checks added 21 passes. The three cron regressions passed again
 with the final Telegram fallback fixture.
+
+Round 1 repeated the real-path probe with multiplex routing and an
+`agent:default:local:old` route. After expiry, both the fixed and base cold
+importers saw nine sessions, nine local policies, zero old SQLite routes,
+and only the Telegram fallback route. The seed script and log are
+`.th1-2664-scratch/round1-sweep.py` and `.th1-2664-scratch/round1-probe.log`.
+All four round 1 regressions failed on `68031271adf` and passed with the fixes.
+Verification commands and sandbox exceptions are recorded in `STATUS.md`.
