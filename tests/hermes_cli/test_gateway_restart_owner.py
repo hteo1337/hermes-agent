@@ -68,7 +68,7 @@ def guarded_restart(monkeypatch, tmp_path):
     import hermes_dir_acl
     from gateway import status
     from hermes_cli import gateway as gw, gateway_lifecycle_guards, gateway_runtime_discovery
-    from hermes_cli import gateway_runtime_replace, gateway_runtime_start, gateway_windows
+    from hermes_cli import gateway_runtime_replace, gateway_runtime_start, gateway_windows, main_dashboard
     from tools.environments import local
 
     calls = []
@@ -80,6 +80,8 @@ def guarded_restart(monkeypatch, tmp_path):
     monkeypatch.setattr(gw, "_refuse_from_inside_gateway", lambda *a: None)
     monkeypatch.setattr(gw, "_running_under_s6", lambda: False)
     monkeypatch.setattr(gw, "_installed_service_kind", lambda: None)
+    monkeypatch.setattr(gw, "_launchctl_supervised_pid", lambda label: 42002)
+    monkeypatch.setattr(main_dashboard, "_pid_unified_cgroup_entries", lambda pid: iter(()))
     monkeypatch.setattr(gateway_lifecycle_guards, "refuse_while_sessions_live", lambda *a: None)
     monkeypatch.setattr(gateway_runtime_replace, "_install_root", lambda: tmp_path)
     monkeypatch.setattr(gateway_runtime_discovery, "query_identify", lambda *a, **k: payload)
@@ -124,8 +126,10 @@ def test_strict_marker_requires_known_start_time(monkeypatch, tmp_path):
     assert status.consume_planned_stop_marker_for_self() is True
 
 
-def test_guarded_standalone_restart_accepts_fingerprint_drift(guarded_restart):
+@pytest.mark.parametrize("installed_service", [None, "systemd", "launchd", "windows"])
+def test_guarded_standalone_restart_accepts_fingerprint_drift(guarded_restart, monkeypatch, installed_service):
     case = guarded_restart
+    monkeypatch.setattr(case.gw, "_installed_service_kind", lambda: installed_service)
     with pytest.raises(SystemExit) as exited:
         case.gw._cmd_restart(case.args)
     assert exited.value.code == 0
@@ -177,13 +181,20 @@ def test_guarded_supervised_timeout_is_pending(guarded_restart, monkeypatch, cap
     assert "restart pending" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("manager", ["s6", "systemd", "launchd", "windows"])
+@pytest.mark.parametrize("manager", ["s6", "systemd", pytest.param("launchd", marks=pytest.mark.platforms("macos"))])
 def test_guarded_restart_refuses_misreported_service_owner(guarded_restart, monkeypatch, capsys, manager):
+    from hermes_cli import main_dashboard
+
     case = guarded_restart
     if manager == "s6":
         monkeypatch.setattr(case.gw, "_running_under_s6", lambda: True)
+    elif manager == "launchd":
+        monkeypatch.setattr(case.gw, "_launchctl_supervised_pid", lambda label: case.payload["pid"])
     else:
-        monkeypatch.setattr(case.gw, "_installed_service_kind", lambda: manager)
+        monkeypatch.setattr(main_dashboard, "_pid_unified_cgroup_entries",
+                            lambda pid: iter(("/system.slice/hermes-gateway.service",)))
+        monkeypatch.setattr(main_dashboard, "_run_probe",
+                            lambda *a, **k: SimpleNamespace(returncode=0, stdout=str(case.payload["pid"])))
     with pytest.raises(SystemExit) as exited:
         case.gw._cmd_restart(case.args)
     assert exited.value.code == 8

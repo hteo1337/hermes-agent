@@ -246,8 +246,9 @@ def restart_expected_owner(args) -> None:
             sys.exit(1)
         return
 
-    # s6 reports "none", and older launchers can miss an installed service.
-    if gw._running_under_s6() or gw._installed_service_kind() or _systemd_owner_for_pid(pid):
+    # s6 can report "none"; launchd and systemd must report the verified PID.
+    if (gw._running_under_s6() or _systemd_owner_for_pid(pid)
+            or (gw.is_macos() and gw._launchctl_supervised_pid(gw.get_launchd_label()) == pid)):
         _owner_changed()
 
     try:
