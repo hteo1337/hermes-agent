@@ -1,7 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
-import type { GatewayEndpoint } from './local-gateway'
+import type { GatewayEndpoint, GatewayOwnerIdentity } from './local-gateway'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, redialLocalGateway, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
@@ -11051,8 +11051,8 @@ const GATEWAY_RESTART_CLIENT_TIMEOUT_MS = 120_000
 // `gateway ensure` resolver, spawn helper and quoting, against the profile owning the process, with
 // `--detach` (runGatewayOwnerRestart). A non-zero exit is logged, not thrown: the re-ensure reports
 // what answers.
-async function restartLocalGatewayOwner(ownerProfile: string): Promise<void> {
-  const result = await runGatewayOwnerRestart(async args => {
+async function restartLocalGatewayOwner(ownerProfile: string, expectedOwner?: GatewayOwnerIdentity): Promise<void> {
+  const run = async (args: string[]) => {
     const backend = await ensureRuntime(await resolveHermesBackend(args), () => undefined)
 
     return runGatewayEnsure(
@@ -11062,7 +11062,27 @@ async function restartLocalGatewayOwner(ownerProfile: string): Promise<void> {
       profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: ownerProfile }),
       { timeoutMs: GATEWAY_RESTART_CLIENT_TIMEOUT_MS, label: 'hermes gateway restart' }
     )
-  }, ownerProfile)
+  }
+  const args = ['--profile', ownerProfile, 'gateway', 'restart']
+  let result = expectedOwner
+    ? await runGatewayOwnerRestart(run, ownerProfile, expectedOwner)
+    : await run([...args, '--detach'])
+
+  if (expectedOwner && result.code === 8 && result.stdout.trim() === 'owner_changed') {
+    rememberLog('[gateway] stale owner already replaced or unverifiable (owner_changed); re-dialing')
+
+    return
+  }
+
+  if (result.code === 2 && /unrecognized arguments:.*--(?:expected-owner|detach)/.test(result.stderr)) {
+    if (expectedOwner) {
+      rememberLog('[gateway] runtime lacks guarded restart support; skipping restart and attaching as-is')
+
+      return
+    }
+
+    result = await run(args)
+  }
 
   const reason = `${result.stdout}\n${result.stderr}`.trim().split(/\r?\n/).filter(Boolean).pop()
   rememberLog(`[gateway] hermes --profile ${ownerProfile} gateway restart exited ${result.code}${reason ? `: ${reason}` : ''}`)

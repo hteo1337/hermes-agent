@@ -47,7 +47,7 @@ test('a stale-owner restart client that times out but obeys SIGTERM is logged an
     logs.push(`gateway restart exited ${result.code}${reason ? `: ${reason}` : ''}`)
   }
 
-  const endpoint = { profile_id: '/h', instance_id: 'old', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' }
+  const endpoint = { profile_id: '/h', instance_id: 'old', pid: 321, start_time: 12345, authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' }
   const answers = [{ ...endpoint, code_sha: 'old' }, { ...endpoint, instance_id: 'new', code_sha: 'new' }]
   let ensures = 0
 

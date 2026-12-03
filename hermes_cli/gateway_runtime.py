@@ -36,6 +36,8 @@ class GatewayEndpoint:
     # A gateway that outlived ``hermes update`` keeps serving old code, so an attaching client
     # compares this with its own checkout and restarts the owner instead of re-attaching it.
     code_sha: str | None = None
+    pid: int | None = None
+    start_time: int | None = None
 
 
 @dataclass(frozen=True)
@@ -163,6 +165,8 @@ def _endpoint(payload: dict, home: Path, control_home: Path | None = None) -> Ga
         authority_epoch=epoch, runtime_protocol=1, api_origin=origin,
         supervisor=supervisor, capabilities=frozenset(capabilities),
         control_home=str(control_home) if control_home is not None else None,
+        pid=pid if type(pid := payload.get("pid")) is int and pid > 1 else None,
+        start_time=born if type(born := payload.get("start_time")) is int and born > 0 else None,
         code_sha=code_sha if isinstance(code_sha := payload.get("code_sha"), str) and code_sha else None,
     ), reason_code=RESTART_WAIT_REASON if restart_wait else None)
 

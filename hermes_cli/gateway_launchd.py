@@ -143,16 +143,24 @@ def _launchd_reload_budget() -> float:
     return max(30.0, _gw()._get_restart_drain_timeout())
 
 
-def _launchctl_supervised_pid(label: str) -> int | None:
+def _launchctl_supervised_pid(label: str, *, strict: bool = False) -> int | None:
     """PID launchd currently runs for ``label``, or None when it runs none. ``launchctl list`` exits 0 for
     a mere registered definition (``state = not running`` on macOS 26+), so a PID — not the exit code — is
     the answer. Domain-agnostic on purpose: ``launchctl print`` domain probes fail on macOS-26 per-user
-    domains, which is why the invoking profile verifies through this and not ``_launchd_print_service_pid``."""
+    domains, which is why the invoking profile verifies through this and not ``_launchd_print_service_pid``.
+    Strict probes raise on command failure unless the job is unloaded."""
     try:
         result = subprocess.run(["launchctl", "list", label], check=False, timeout=10, **_gw()._CAPTURE_TEXT)
     except (subprocess.TimeoutExpired, OSError):
+        if strict:
+            raise
         return None
     if result.returncode != 0:
+        if strict and not (
+            result.returncode in {3, 113}
+            or "could not find service" in (result.stderr or "").lower()
+        ):
+            result.check_returncode()
         return None
     return _gw()._parse_launchd_pid_from_list_output(result.stdout)
 
