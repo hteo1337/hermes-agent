@@ -97,6 +97,18 @@ export interface GatewayOwnerIdentity {
   start_time: number
 }
 
+export function gatewayEnsureOwnerArgs(owner?: GatewayOwnerIdentity): string[] {
+  return owner ? ['--expected-owner', String(owner.pid), String(owner.start_time)] : []
+}
+
+function gatewayOwnerIdentity(owner?: { pid?: number | null; start_time?: number | null } | null): GatewayOwnerIdentity | null {
+  const { pid, start_time } = owner ?? {}
+
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 1 &&
+    typeof start_time === 'number' && Number.isSafeInteger(start_time) && start_time > 0
+    ? { pid, start_time } : null
+}
+
 /** Pass the identity from the same ensure reply that supplied the stale code SHA. */
 export async function runGatewayOwnerRestart(
   run: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>,
@@ -119,10 +131,9 @@ export function createStaleGatewayRestarter(
   const restarts = new Map<string, { done: boolean; promise: Promise<void> }>()
 
   return async (endpoint, stale) => {
-    const { pid, start_time } = endpoint
+    const owner = gatewayOwnerIdentity(endpoint)
 
-    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 1 ||
-        typeof start_time !== 'number' || !Number.isSafeInteger(start_time) || start_time <= 0) {
+    if (!owner) {
       log('[gateway] stale owner identity unavailable; skipping restart and attaching as-is')
 
       return null
@@ -143,7 +154,7 @@ export function createStaleGatewayRestarter(
     }
 
     log(`[gateway] owner runs ${stale.gateway} but this Hermes is ${stale.client}; restarting it`)
-    const entry = { done: false, promise: restart(ownerProfile, { pid, start_time }).catch(() => undefined) }
+    const entry = { done: false, promise: restart(ownerProfile, owner).catch(() => undefined) }
     restarts.set(key, entry)
     void entry.promise.then(() => { entry.done = true })
 
@@ -231,13 +242,21 @@ async function reensureDuringRestart(
 }
 
 export async function ensureLocalGateway(
-  run: () => Promise<{ code: number; stdout: string; stderr?: string }>,
+  run: (expectedOwner?: GatewayOwnerIdentity) => Promise<{ code: number; stdout: string; stderr?: string }>,
   beforeEnsure?: () => Promise<void>,
   restartStale?: StaleGatewayRestart
 ) {
   await beforeEnsure?.()
   let result = await run()
   let payload = parseGatewayEnsureOutput(result)
+  const olderOwner = result.code === 3 && payload.state === 'incompatible' && payload.reason_code === 'runtime_protocol'
+    ? gatewayOwnerIdentity(payload.older_owner) : null
+
+  if (olderOwner) {
+    result = await run(olderOwner)
+    payload = parseGatewayEnsureOutput(result)
+  }
+
   const stale = restartStale && result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
 
   // Attaching would pin a stale owner (503 "Restart required" forever): replace it once, then
@@ -245,6 +264,7 @@ export async function ensureLocalGateway(
   const restart = stale ? await restartStale!(payload.endpoint, stale) : null
 
   if (restart) {
+    // The restart can refuse a changed owner. Poll with plain ensure, even if it reports an older runtime.
     ({ result, payload } = await reensureDuringRestart(run, restart.done, payload.endpoint.instance_id))
   }
 

@@ -363,9 +363,11 @@ Use `hermes gateway run` instead of `hermes gateway start` — WSL's systemd sup
 `hermes gateway ensure [--json] [--timeout 60]` discovers or starts the active profile's
 session runtime and prints one JSON object (`state`, `reason_code`, and an `endpoint` only
 once authenticated discovery reports compatible readiness; never tickets or credentials).
-It waits for an existing or starting owner instead of replacing it and never installs a
-service. Exit `0` means ready; any other code is a refusal or a deadline, never permission
-to start a replacement. Service identity checks, the home-permission policy behind
+It waits for a starting owner and starts an absent one. With an older runtime, plain
+`ensure` returns `incompatible`/`runtime_protocol` and the stop remedy. If the reply
+includes `older_owner`, a caller can pass its PID and start time as `--expected-owner PID START_TIME`
+to replace that owner. If a different older owner answers, `ensure` returns `owner_changed`
+(exit 8) without stopping it. Service identity checks, the home-permission policy behind
 `unsafe_control_permissions`, and every exit code:
 [Gateway internals: `hermes gateway ensure`](../developer-guide/gateway-internals.md#hermes-gateway-ensure).
 
@@ -376,7 +378,7 @@ local client that dials the gateway itself (a third-party chat UI, for example).
 `ticket`. The ticket is single-use, bound to the active profile, and expires 30 seconds after it
 is minted; it goes to stdout for the calling process only and is never logged. A plain call only
 discovers the gateway; `--start` starts it when none serves the profile; `--recover` discovers
-first and starts (or replaces an older Hermes's gateway) only when it is not ready. An unmanaged
+first, then starts an absent gateway or replaces the verified older owner it observed. An unmanaged
 gateway that `attach` starts (no service installed) stops itself once it has been idle for a while.
 With no gateway to attach,
 the JSON carries `message` (the `gateway <state>: <reason>` lines, with the remedy when there is
