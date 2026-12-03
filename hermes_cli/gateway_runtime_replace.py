@@ -102,7 +102,7 @@ def _verified_owner(control: Path, payload: dict) -> tuple[int, Any] | str:
 
 def verify_local_owner(control: Path, payload: dict) -> tuple[int, int] | str:
     """Verify that the control reply names a live gateway inside this install."""
-    from gateway.status import _GATEWAY_KIND, _pid_exists, get_process_start_time, start_time_fingerprints_match
+    from gateway.status import _GATEWAY_KIND, _pid_exists, get_process_start_time, pinned_start_time_matches
 
     if not _within_install(control, _install_root()) or not _same(payload.get("hermes_home"), control):
         return "foreign_install"
@@ -112,7 +112,7 @@ def verify_local_owner(control: Path, payload: dict) -> tuple[int, int] | str:
         return "owner_unverified"
     current = get_process_start_time(pid)
     try:
-        if current is None or not start_time_fingerprints_match(recorded, current):
+        if current is None or not pinned_start_time_matches(recorded, current):
             return "owner_unverified"
     except (TypeError, ValueError):
         return "owner_unverified"
@@ -159,7 +159,7 @@ def replace_incompatible_owner(home: Path, *, deadline: float, expected_owner: G
     from gateway.status import (
         START_TIME_DRIFT_TOLERANCE,
         get_process_start_time,
-        start_time_fingerprints_match,
+        pinned_start_time_matches,
         terminate_pid,
     )
     budget = deadline - time.monotonic()
@@ -182,9 +182,8 @@ def replace_incompatible_owner(home: Path, *, deadline: float, expected_owner: G
     start_time = expected_owner.start_time
 
     def owner_matches_pin() -> bool:
-        # macOS boot-time adjustments can shift readings of the same process's start time.
         current = get_process_start_time(pid)
-        return current is not None and start_time_fingerprints_match(start_time, current)
+        return current is not None and pinned_start_time_matches(start_time, current)
 
     graceful = min(_GRACEFUL_STOP_SECONDS, max(deadline - time.monotonic() - _FORCED_STOP_SECONDS, 1.0))
     pidfd = None

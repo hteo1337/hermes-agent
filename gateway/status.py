@@ -417,7 +417,7 @@ def terminate_pid(
         if current_start_time is None:
             raise OSError(f"refusing to force-kill PID {pid}; process start time is unavailable")
         try:
-            if not _start_times_agree(current_start_time, expected_start_time, tolerance=start_time_tolerance):
+            if not pinned_start_time_matches(expected_start_time, current_start_time, tolerance=start_time_tolerance):
                 raise OSError(f"refusing to force-kill PID {pid}; process identity changed")
         except (TypeError, ValueError) as exc:
             raise OSError(f"refusing to force-kill PID {pid}; malformed start time") from exc
@@ -436,8 +436,8 @@ def terminate_pid(
     except FileNotFoundError:
         # taskkill lookup can take time. Recheck before falling back to a numeric-PID signal.
         current_start_time = _get_process_start_time(pid)
-        if current_start_time is None or not _start_times_agree(
-            current_start_time, expected_start_time, tolerance=start_time_tolerance,
+        if current_start_time is None or not pinned_start_time_matches(
+            expected_start_time, current_start_time, tolerance=start_time_tolerance,
         ):
             raise OSError(f"refusing to force-kill PID {pid}; process identity changed")
         os.kill(pid, signal.SIGTERM)
@@ -458,6 +458,14 @@ def _start_times_agree(current: Any, *recorded: Any, tolerance: float = 0.001) -
 # psutil centiseconds), so 200 means 2 s on either platform — a recycled PID is essentially never
 # that close to the original's start time.
 START_TIME_DRIFT_TOLERANCE = 200
+
+
+def pinned_start_time_matches(recorded: float, current: float, *,
+                              tolerance: float = START_TIME_DRIFT_TOLERANCE) -> bool:
+    """Match a stop target, allowing for macOS boot-time adjustments."""
+    if sys.platform == "darwin":
+        return _start_times_agree(current, recorded, tolerance=tolerance)
+    return current > 0 and current == recorded
 
 
 def start_time_fingerprints_match(recorded: Any, current: Any, tolerance: int = START_TIME_DRIFT_TOLERANCE) -> bool:
@@ -1623,7 +1631,7 @@ def _pid_marker_names_self(target_pid: int, target_start_time: Any, *, strict: b
     our_start_time = _get_process_start_time(target_pid)
     if strict:
         return (type(target_start_time) is int and our_start_time is not None
-                and start_time_fingerprints_match(target_start_time, our_start_time))
+                and pinned_start_time_matches(target_start_time, our_start_time))
     return None in (target_start_time, our_start_time) or target_start_time == our_start_time
 
 

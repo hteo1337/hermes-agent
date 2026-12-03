@@ -156,17 +156,19 @@ def pinned_owner(home, monkeypatch):
     return status
 
 
-@pytest.mark.platforms("linux", "macos")
-@pytest.mark.parametrize("recycled", [False, True])
-def test_pidfd_stop_verifies_after_open_and_signals_through_descriptor(home, pinned_owner, monkeypatch, recycled):
+@pytest.mark.parametrize("start_time_delta", [
+    pytest.param(0, marks=pytest.mark.platforms("linux", "macos")),
+    pytest.param(201, marks=pytest.mark.platforms("linux", "macos")),
+    pytest.param(1, marks=pytest.mark.platforms("linux"), id="one-tick-mismatch"),
+])
+def test_pidfd_stop_verifies_after_open_and_signals_through_descriptor(home, pinned_owner, monkeypatch, start_time_delta):
     events = []
     start_time = _PIN.start_time
 
     def open_pidfd(pid):
         nonlocal start_time
         events.append(("open", pid))
-        if recycled:
-            start_time += pinned_owner.START_TIME_DRIFT_TOLERANCE + 1
+        start_time += start_time_delta
         return 42
 
     def read_start_time(pid):
@@ -185,8 +187,8 @@ def test_pidfd_stop_verifies_after_open_and_signals_through_descriptor(home, pin
 
     refusal = replace.replace_incompatible_owner(home, deadline=time.monotonic() + 15, expected_owner=_PIN)
 
-    signals = [] if recycled else [("signal", 42, signal.SIGTERM), ("signal", 42, signal.SIGKILL)]
-    assert refusal == ("owner_changed" if recycled else None)
+    signals = [] if start_time_delta else [("signal", 42, signal.SIGTERM), ("signal", 42, signal.SIGKILL)]
+    assert refusal == ("owner_changed" if start_time_delta else None)
     assert events == [("verify", _PIN.pid), ("open", _PIN.pid), ("verify", _PIN.pid), *signals, ("close", 42)]
 
 
@@ -211,7 +213,7 @@ def test_numeric_pid_stop_refuses_force_after_identity_changes(home, pinned_owne
     assert signals == [(_PIN.pid, signal.SIGTERM)]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("macos")
 def test_numeric_pid_stop_keeps_caller_pin_after_initial_drift(home, pinned_owner, monkeypatch):
     start_time = _PIN.start_time + 150
     signals = []
