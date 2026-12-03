@@ -269,6 +269,10 @@ class StartupWatchdogHandle:
         may be hung. None of that may stop the respawn, so the escort thread starts
         FIRST. ``os._exit`` is async-signal-safe and lock-free by design.
         """
+        from hermes_startup_deadline import claim_expiry
+
+        if not claim_expiry(startup_only=True):
+            return
         try:
             threading.Thread(
                 target=self._exit_escort, daemon=True, name="gateway-startup-watchdog-exit-escort"
@@ -353,8 +357,11 @@ class StartupWatchdogHandle:
             return True
 
     def _run(self) -> None:
+        from hermes_startup_deadline import check_integrity
+
         last_cpu = self._process_cpu_seconds()
         while True:
+            check_integrity()
             with self._state_lock:
                 if self._state != _ARMED:
                     return

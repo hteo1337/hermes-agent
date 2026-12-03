@@ -292,7 +292,10 @@ class GatewayStartupMixin:
             self._startup_restore_tasks = []
             # Warm the turn machinery BEFORE the queue drains: inbound turns must not build skeleton prompts.
             await self._await_startup_warmup()
-            drained = await self._drain_startup_restore_queue()
+            from hermes_startup_deadline import startup_active
+
+            if not startup_active():
+                drained = await self._drain_startup_restore_queue()
         finally:
             # The inbound gate must open no matter what raised above it (bounded wait, warm-up,
             # drain): a stuck _startup_restore_in_progress would queue every non-internal inbound

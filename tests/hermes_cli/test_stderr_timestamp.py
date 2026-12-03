@@ -337,3 +337,24 @@ def test_wrapper_forwards_sigusr1_restart_request_to_child(tmp_path):
 
     assert rc == GATEWAY_SERVICE_RESTART_EXIT_CODE
     assert "restart requested" in log_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.platforms("posix")
+def test_wrapper_reports_owner_exit_with_descendant_holding_stderr(tmp_path):
+    script = (
+        "import os, signal, subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'], "
+        "stdout=subprocess.DEVNULL); os.kill(os.getpid(), signal.SIGALRM)"  # windows-footgun: ok — POSIX test
+    )
+    wrapper = (
+        "from hermes_cli import stderr_timestamp as wrapper; "
+        "wrapper._STDOUT_DRAIN_TIMEOUT_S = 0.1; raise SystemExit(wrapper.main())"
+    )
+    start = time.monotonic()
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", wrapper, "--error-log", str(tmp_path / "stderr.log"),
+         "--", sys.executable, "-B", "-c", script],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5, check=False,
+    )
+    assert result.returncode == 128 + signal.SIGALRM  # windows-footgun: ok — POSIX test
+    assert time.monotonic() - start < 1.5

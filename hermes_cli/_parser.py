@@ -496,9 +496,7 @@ def scan_profile_flag_quietly(argv: list) -> tuple | None:
 def gateway_run_no_supervise(argv) -> bool:
     """True when the CLI would parse ``argv`` (no program name) as ``gateway run --no-supervise``.
 
-    The one decision for "this command is a foreground, unsupervised gateway run", shared by the
-    early profile pre-parse (``main._s6_supervised_gateway_run``) and the container boot
-    reconciler so both agree: the real parsers decide, so accepted abbreviations
+    Shared by the startup classifier and container boot reconciler so both agree: the real parsers decide, so accepted abbreviations
     (``--no-supervis``) and flag placement count exactly as they do when the command runs.
     """
     import contextlib
@@ -522,5 +520,5 @@ def gateway_run_no_supervise(argv) -> bool:
             parsed = parser.parse_args(args)
     except SystemExit:
         return False
-    return (parsed.command == "gateway" and getattr(parsed, "gateway_command", None) == "run"
+    return (parsed.command == "gateway" and getattr(parsed, "gateway_command", None) in (None, "run")
             and bool(getattr(parsed, "no_supervise", False)))
