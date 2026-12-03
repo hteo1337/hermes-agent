@@ -1,7 +1,7 @@
 # TH1-2663 STATUS
-- Security lane · branch `dispatch/TH1-2663` · base `5a21c09f8d3` · rev2 `5650dcb8566`.
-- Revision 3 in `handoffs/DESIGN-TH1-2663.md` addresses all four rev2 review findings and inventories startup entry points.
-- Decisions include expiry-aware READY handoff, SIG_IGN for the terminal s6 heartbeat, required systemd notification and continued legacy entry support.
-- Assumption: systemd gets 60 seconds of margin and three immediate nonblocking READY send attempts.
-- m5 disposable probe on Python 3.11.15 returned 75 for pending and pre-READY SIGALRM, and 0 after READY.
-- Next: security review of rev3, then implementation, focused tests and isolated s6/systemd and m5 acceptance. No open design decision.
+- Security lane · branch `dispatch/TH1-2663` · base `5a21c09f8d3` · rev3 `a50c49a2fb3`.
+- Revision 4 folds in all four rev3 blocking findings and rechecks the four PR 4 failure classes.
+- The s6 CMD has no owner alarm. The launchd wrapper waits on the owner and bounds pipe draining. The effective startup ceiling applies before heavy imports. Notify completes before local READY.
+- Assumption — use a stdlib-only pure-Python safe YAML reader, retain three notify attempts and 60 seconds of margin, and pin standalone m5 acceptance to Popen.
+- Verified by source inspection and document checks. Rev3's disposable SIGALRM probe is retained as historical evidence. Product and supervisor tests are pending implementation.
+- Next — security review of rev4, then implementation and focused and isolated supervisor acceptance.
