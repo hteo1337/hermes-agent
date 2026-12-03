@@ -3,7 +3,15 @@
 Provides ``start_gateway()`` (start all configured adapters) and ``GatewayRunner`` (lifecycle).
 Run via ``python -m gateway.run`` or ``python cli.py --gateway``."""
 
-# hermes_bootstrap must be the very first import (UTF-8 stdio on Windows; no-op on POSIX).
+if __name__ == "__main__":
+    import sys
+
+    from hermes_startup_deadline import arm, gateway_entry
+
+    if gateway_entry(sys.argv[1:], "gateway.run"):
+        arm()
+
+# hermes_bootstrap precedes application imports (UTF-8 stdio on Windows; no-op on POSIX).
 try:
     import hermes_bootstrap
 except ModuleNotFoundError as exc:  # a partial ``hermes update`` can leave the bootstrap unregistered
@@ -29,6 +37,25 @@ from contextvars import Context, copy_context
 from pathlib import Path
 from datetime import datetime
 from typing import Callable, Dict, Optional, Any, List, Tuple, cast
+
+def _configure_owner_startup_deadline():
+    import argparse
+    from hermes_cli.gateway_startup_deadline import configure_direct_entry
+    from hermes_startup_deadline import arm, gateway_entry, needs_configuration
+
+    if not gateway_entry(sys.argv[1:], "gateway.run"):
+        return
+    arm()
+    if needs_configuration():
+        parser = argparse.ArgumentParser(add_help=False)
+        parser.add_argument("--config", "-c")
+        args, _ = parser.parse_known_args()
+        configure_direct_entry(args.config)
+
+
+if __name__ == "__main__":
+    _configure_owner_startup_deadline()
+
 
 from agent.async_utils import safe_schedule_threadsafe
 from agent.i18n import t
@@ -4990,6 +5017,7 @@ def _guard_corrupt_user_config() -> None:
 
 def main():
     """CLI entry point for the gateway."""
+    _configure_owner_startup_deadline()
     # Before any config-dependent startup (watchdog, DB opens, provider resolution).
     _guard_corrupt_user_config()
     from hermes_cli.resource_limits import apply_malloc_arena_max  # runs before any thread (glibc latches)

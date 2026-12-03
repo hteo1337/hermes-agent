@@ -94,6 +94,9 @@ _BOOTSTRAPS = (
     # Only the ``hermes`` entry: the same shape importing any other module is someone else's program.
     ("module", re.compile(
         rf"import os, site, sys;\s*sys\.argv\[0\]\s*=\s*{_Q}[\w.-]+{_Q};\s*"
+        r"(?:set\(sys\.argv\[1:\]\)\.intersection\(\(['\"]?gateway['\"]?,['\"]?--gateway['\"]?,['\"]?--run-module['\"]?\)\) and "
+        r"\(_startup_deadline := __import__\(['\"]?hermes_startup_deadline['\"]?\)\)\.gateway_entry"
+        r"\(sys\.argv\[1:\]\) and _startup_deadline\.arm\(\); )?"
         rf"site\.addsitedir\(os\.environ\[{_Q}HERMES_SITE{_Q}\]\);"
         r"\s*from\s+(?P<target>hermes_cli\.main)\s+import\s+main\s*;\s*sys\.exit\(\s*main\(\)\s*\)")),
     # hermes_cli._launchers._write_cmd_launcher: the launcher script, base64-encoded

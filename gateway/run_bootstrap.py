@@ -353,6 +353,9 @@ def _bind_gateway_control_runtime(server, runner):
         return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
     register_control_verbs(runner, get_hermes_home(), server=server)
+    server.ticket_ready = lambda: getattr(runner, "session_runtime_descriptor", {}).get("state") in {
+        "ready", "draining",
+    }
     server.ticket_store = getattr(runner, "session_ticket_store", None)
     server.set_verb_handlers({
         "identify": lambda: _identify_gateway_runtime(runner),
@@ -588,6 +591,7 @@ def _reload_config_keeping_multiplex_verdict(first: GatewayConfig) -> GatewayCon
     else:
         reloaded = load_gateway_config()
     reloaded.multiplex_profiles = first.multiplex_profiles
+    reloaded.startup_hard_timeout_seconds = first.startup_hard_timeout_seconds
     reserved = getattr(first, "_runtime_profile_homes", None)
     if reserved:
         reloaded._runtime_profile_homes = reserved
@@ -803,6 +807,10 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
     # Config verdicts come before the duplicate-instance guard: `--replace` must not stop a healthy
     # gateway for a launch that cannot start.
     resolved_config = config if config is not None else load_gateway_config_for_runner()
+    from hermes_startup_deadline import configured_seconds
+
+    if (startup_seconds := configured_seconds()) is not None:
+        resolved_config.startup_hard_timeout_seconds = startup_seconds
     # The first turn's prompt needs the host toolchain probe (five subprocess calls); start it now
     # so it runs beside the boot imports instead of serially inside the pre-READY warm-up.
     _start_gateway_early_environment_probe()
@@ -956,11 +964,14 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         # From here every exit (a READY publication that raises included) runs the shutdown tail,
         # which stops the cron ticker and housekeeping before the adapters they deliver through close.
         from gateway.run_runtime import publish_gateway_runtime_ready, wait_gateway_runtime
+        from hermes_startup_deadline import owner_ready
         try:
             await await_session_socket_preload(ws_preload)
             # READY only once adapters, cron and housekeeping run; missing systemd state just disables watchdog.
             publish_gateway_runtime_ready(runner)
             runner._start_systemd_watchdog()
+            if owner_ready():
+                await runner._drain_startup_restore_queue()
             if idle_exit:
                 from gateway.run_idle_exit import arm_unmanaged_idle_exit
                 arm_unmanaged_idle_exit(runner)

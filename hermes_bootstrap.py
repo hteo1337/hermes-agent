@@ -600,6 +600,9 @@ if not _pm_repair:
                 import subprocess
 
                 raise RelaunchExit(subprocess.call(_command))
+            _deadline_gate = sys.modules.get("hermes_startup_deadline")
+            if _deadline_gate is not None and _deadline_gate.startup_active():
+                os.execve(str(_launch_python), _command, _deadline_gate.exec_environment())
             os.execv(str(_launch_python), _command)
     except Exception as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):

@@ -522,5 +522,5 @@ def gateway_run_no_supervise(argv) -> bool:
             parsed = parser.parse_args(args)
     except SystemExit:
         return False
-    return (parsed.command == "gateway" and getattr(parsed, "gateway_command", None) == "run"
+    return (parsed.command == "gateway" and getattr(parsed, "gateway_command", None) in (None, "run")
             and bool(getattr(parsed, "no_supervise", False)))

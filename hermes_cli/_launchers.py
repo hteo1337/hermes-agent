@@ -36,6 +36,34 @@ def _inline_string_literal(value: str) -> str:
     return "'" + escaped.replace("'", "\\x27").replace('"', "\\x22") + "'"
 
 
+def startup_deadline_source(module, *, conditional=False, allow_missing=False):
+    if allow_missing:
+        # Persisted launchers also run a checkout restored to a release before the gate existed.
+        source = (
+            "try:\n"
+            "    import hermes_startup_deadline as _startup_deadline\n"
+            "except ModuleNotFoundError as exc:\n"
+            "    if exc.name != 'hermes_startup_deadline':\n"
+            "        raise\n"
+            "else:\n"
+            f"    if _startup_deadline.gateway_entry(sys.argv[1:], {module}):\n"
+            "        _startup_deadline.arm()\n"
+        )
+        return f"exec({_inline_string_literal(source)}); "
+    # The bundle template also runs standalone tools and test payloads.
+    if conditional:
+        return (
+            "set(sys.argv[1:]).intersection(('gateway','--gateway','--run-module')) and "
+            "(_startup_deadline := __import__('hermes_startup_deadline')).gateway_entry(sys.argv[1:]) and "
+            "_startup_deadline.arm(); "
+        )
+    return (
+        "import hermes_startup_deadline as _startup_deadline; "
+        f"_startup_deadline.gateway_entry(sys.argv[1:], {module}) and "
+        "_startup_deadline.arm(); "
+    )
+
+
 def runtime_command(repo_root: Path, args=(), *, module: str = "hermes_cli.main",
                     code: str | None = None, python: str | Path | None = None,
                     home: str | Path | None = None) -> list[str]:
@@ -64,6 +92,8 @@ def runtime_command(repo_root: Path, args=(), *, module: str = "hermes_cli.main"
         "os.environ.pop('PYTHONHOME', None); os.environ.pop('PYTHONPATH', None); "
         "os.environ.pop('VIRTUAL_ENV', None); "
         f"sys.path.insert(0, {_inline_string_literal(str(root))}); "
+        + (startup_deadline_source(_inline_string_literal(module), allow_missing=True)
+           if code is None and module in {"hermes_cli.main", "gateway.run", "cli"} else "")
         + pin
         + "import hermes_bootstrap; "
         + settle
@@ -502,6 +532,7 @@ def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> s
         "os.environ.pop('PYTHONHOME', None)\n"
         "os.environ.pop('PYTHONPATH', None)\n"
         f"sys.path.insert(0, {root!r})\n"
+        + (startup_deadline_source(repr(module), allow_missing=True) + "\n" if name == "hermes" else "")
         + closure_repair +
         "if sys.argv[1:2] == ['--print-runtime-command']:\n"
         "    sys.dont_write_bytecode = True\n"

@@ -215,6 +215,7 @@ class GatewayControlServer:
         # symlinked component, so an unresolved symlinked ~/.hermes would never mint tickets.
         self._home = Path(home).resolve()
         self.ticket_store = None
+        self.ticket_ready: Optional[Callable[[], bool]] = None
         # ``resolve-profile`` (gateway.control_resolve); None keeps the unknown-verb answer.
         self.resolve_handler: Optional[Callable[[dict, Path], dict[str, Any]]] = None
         self.private_handlers = {}
@@ -397,6 +398,8 @@ class GatewayControlServer:
     def _session_ticket(self, request: dict, peer_subject: Optional[str]) -> dict:
         if not peer_subject or self.ticket_store is None:
             raise PermissionError("authenticated runtime bootstrap unavailable")
+        if self.ticket_ready is not None and not self.ticket_ready():
+            raise PermissionError("gateway runtime is starting")
         if set(request) - {"protocol", "verb", "id", "params"} or request.get("protocol") != 1:
             raise PermissionError("invalid bootstrap envelope")
         params = request.get("params")

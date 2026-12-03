@@ -1,12 +1,25 @@
 #!/usr/bin/env python3
 """Hermes Agent CLI — interactive terminal interface (``python cli.py --help`` for usage)."""
 
-# Must be the very first import (UTF-8 stdio on Windows). Missing only mid-``hermes update``.
+if __name__ == "__main__":
+    import sys
+
+    from hermes_startup_deadline import arm, gateway_entry
+
+    if gateway_entry(sys.argv[1:], "cli"):
+        arm()
+
+# Must precede application imports (UTF-8 stdio on Windows). Missing only mid-``hermes update``.
 try:
     import hermes_bootstrap
 except ModuleNotFoundError as exc:
     if exc.name != "hermes_bootstrap" and not "hermes_bootstrap".startswith(f"{exc.name}."):
         raise  # the bootstrap exists but cannot load: skipping it would skip PM activation
+
+if __name__ == "__main__" and gateway_entry(sys.argv[1:], "cli"):
+    from hermes_cli.gateway_startup_deadline import configure_direct_entry
+
+    configure_direct_entry()
 
 import logging
 import os
@@ -1609,7 +1622,9 @@ def _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url
 def _run_legacy_gateway():
     """Legacy `cli.py --gateway` entry: arm the startup watchdog (before importing the gateway graph), then run it."""
     import asyncio
+    from hermes_cli.gateway_startup_deadline import configure
     from hermes_cli.resource_limits import apply_malloc_arena_max
+    configure()
     apply_malloc_arena_max()  # before the watchdog thread: glibc latches its arena limit
     with suppress(Exception):
         from hermes_startup_watchdog import arm_startup_watchdog

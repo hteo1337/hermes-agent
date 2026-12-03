@@ -1347,6 +1347,9 @@ def relaunch_after_restore() -> None:
     if sys.platform == "win32":
         # os.execv on Windows spawns and exits, detaching the console's wait on us.
         sys.exit(subprocess.call(argv))  # windows-footgun: ok — interactive child keeps our console
+    gate = sys.modules.get("hermes_startup_deadline")
+    if gate is not None:
+        os.execve(sys.executable, argv, gate.exec_environment())
     os.execv(sys.executable, argv)
 
 

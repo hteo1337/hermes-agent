@@ -1,6 +1,6 @@
 # TH1-2663 · Bound gateway startup with an owner-side kernel timer
 
-Revision 5 · Security lane · `dispatch/TH1-2663` · base `5a21c09f8d3` · rev4 `83d1282686a`
+Revision 6 · Security lane · `dispatch/TH1-2663` · base `5a21c09f8d3` · rev4 `83d1282686a`
 ## Decision
 
 Enforce one awake deadline per boot with POSIX `signal.setitimer(ITIMER_REAL, remaining)`,
@@ -10,14 +10,22 @@ native extension. Scope the gate to macOS and Linux (including WSL and s6). Keep
 behavior. Linux CLOCK_MONOTONIC and XNU microuptime/non-continuous callouts exclude suspend and ignore
 settimeofday. Use `time.monotonic()` for the awake deadline.
 
-Sample awake time at process entry. For an owner, the 1,200-second fallback governs from entry until
-the bootstrap reader returns. Classify first, then arm the fallback against the entry sample before
-reading config. The initial classification itself precedes enforcement. A shorter configured ceiling
-takes effect only after a successful read, with elapsed time charged from entry. Arm the remainder
-immediately before heavy imports or conflict checks, or exit 75 if it has already elapsed. Keep the
-fallback live through replacement and after a read/parse failure, with the full path retaining its
-fatal-config policy. An absent key defaults to 1,200 seconds. Round positive sub-resolution intervals
-up to one tick. Full config load, progress leases, reloads and client retries never renew the budget.
+Arm the 1,200-second fallback in the first launcher code after resolving its Python source path,
+before importing `hermes_bootstrap`. The no-I/O argv classifier covers bare `gateway`, `gateway run`,
+foreground `gateway restart` and `gateway restart --all`, the legacy `--gateway` invocation, and
+`--run-module gateway.run`, `--run-module hermes_cli.main` and `--run-module cli` with their gateway
+arguments. Generated inline, source-install and sealed launchers share the classifier. At bootstrap
+re-exec pass the absolute monotonic deadline in the exec environment. The new image adopts the active
+timer and consumes the marker. In-place exec preserves both the interval timer and the monotonic clock.
+
+The provisional interval lasts through successful timer replacement. Sample the remaining time from
+the original entry immediately before replacement, then exit 75 if the absolute deadline has passed.
+A read/parse failure leaves the fallback in force through the fatal exit. An absent key defaults to
+1,200 seconds. Round positive sub-resolution intervals up to one tick. Full config load, progress leases,
+reloads and client retries never renew the budget. A process classified as a non-owner retires its timer
+safely. On deploy, regenerated service definitions use the early arm. Persisted inline commands still
+call the checkout's entry hook and arm there until service definition refresh or reinstall regenerates
+them. The systemd run path checks unit freshness on boot. Launchd restart and install refresh the plist.
 
 Both paths call one shared, read-only `resolve_startup_hard_timeout` function. Use the existing
 profile resolver (explicit selection, launch home and sticky selection) and config backend. Explicit
@@ -116,21 +124,22 @@ Audit ordinary child exec for default SIGALRM and no timer.
 
 | Path into the gateway loop | Hard-arm site and config |
 | --- | --- |
-| Bare `hermes gateway`, `hermes gateway run` and their `python -m hermes_cli.main` equivalents → `_cmd_run` → `run_gateway` → `asyncio.run` (`hermes_cli/gateway.py:4529`) | Early `hermes_cli/main.py:67` hook classifies both forms before either timer. Confirmed owners arm the fallback, resolve config and apply the remaining budget before the soft watchdog and heavy imports. Idempotent backstop at the start of `run_gateway` precedes conflict checks. `_apply_startup_watchdog_config` remains soft-only. |
+| Bare `hermes gateway`, `hermes gateway run` and their `python -m hermes_cli.main` equivalents → `_cmd_run` → `run_gateway` → `asyncio.run` (`hermes_cli/gateway.py:4529`) | The generated launcher arms before bootstrap. The `hermes_cli/main.py` entry hook arms old persisted commands and applies the remaining budget before the soft watchdog and heavy imports. Idempotent backstop at the start of `run_gateway` precedes conflict checks. `_apply_startup_watchdog_config` remains soft-only. |
 | Generated launchd and systemd services, the s6 supervised child, and detached launchers including Desktop/CLI `gateway ensure` and guarded restart successors | They launch `gateway run`, covered by the same hook and backstop. The s6 child has its own gate. The static s6 heartbeat does not run the loop. Windows keeps existing behavior. |
 | Foreground `gateway restart` (`gateway_supervised_restart.py:148`) and foreground `restart --all` (`gateway.py:5350`) | The `run_gateway` backstop covers the replacement owner. Detached and managed replacements launch as above. |
 | `gateway start` and web lifecycle requests | Managed start delegates to the service. No-backend start exits (`gateway.py:5220`). Web start spawns the CLI and web restart dispatches lifecycle commands. The web process has no owner role. |
-| `python -m gateway.run` / direct `gateway.run.main` → `asyncio.run` (`gateway/run.py:5069`) | Script/module `__main__` guard near the top after bootstrap, before the heavy imports, plus idempotent backstop at the start of `main`. Resolve profile or explicit `--config` in the minimal read before heavy imports. Library imports leave the gate alone. |
+| `python -m gateway.run` / direct `gateway.run.main` → `asyncio.run` (`gateway/run.py:5069`) | Script/module `__main__` guard before bootstrap, followed by configuration before the heavy imports, plus idempotent backstop at the start of `main`. Resolve profile or explicit `--config` in the minimal read before heavy imports. Library imports leave the gate alone. |
 | Legacy `python cli.py --gateway` / `cli.main(gateway=True)` → `_run_legacy_gateway` → `asyncio.run` (`cli.py:1619`) | Arm in the legacy entry before importing `gateway.run` and before the soft watchdog. Use an early script-only check before heavy CLI imports for the advertised invocation, then apply the shared profile override under the provisional alarm. Retain the command because `cli_info_lines.py` advertises it and `gateway/run.py` documents it. Desktop's `update --gateway` flag is for update IPC. |
 | `gateway.run.start_gateway` → `gateway.run_bootstrap.start_gateway` | These are coroutine lifecycle functions, covered by their process callers above. Embedded/test callers explicitly opt in at their own process entry. The remaining `asyncio.run` matches drive other coroutines, including gateway chat/connection clients. |
 ### s6 redirect and notify-mode publication
 
-- Classify s6 exactly once for both bare `gateway` and `gateway run`, before either timer. Use the
-  shared s6 PID 1 predicate, parsed `--no-supervise`, launch `HERMES_GATEWAY_NO_SUPERVISE` and
-  `HERMES_S6_SUPERVISED_CHILD`. Resolve classification inputs before arming if they need late data.
-  Pass the result through `_cmd_run` to dispatch without rechecking the manager or env. A redirecting
-  CMD arms neither timer through dispatch, exec heartbeat or exec-failure fallback. Dispatch failures
-  retain the service error path. The supervised child owns its own timers.
+- Classify s6 once for bare `gateway` and `gateway run` under the provisional alarm. Use the shared
+  s6 PID 1 predicate, parsed `--no-supervise`, and the scoped dotenv resolver for
+  `HERMES_GATEWAY_NO_SUPERVISE` and `HERMES_S6_SUPERVISED_CHILD`. Freeze the result through dispatch.
+  A redirect retires the timer via SIG_IGN then disarm before dispatch and skips the soft watchdog.
+  The CMD execs the heartbeat or runs it in process. Dispatch failures retain the service error path.
+  The supervised child owns its own timers. A stall classifying the redirect is bounded by the
+  fallback, with recovery from the container restart policy.
 - Split readiness notification from `SystemdWatchdog.start()`. Detect notify mode from the systemd socket and
   require success regardless of runtime watchdog availability. Use at most three immediate attempts through the
   nonblocking send in `gateway/systemd_notify.py`, then claim expiry and exit 75 on persistent failure. Keep the
@@ -215,7 +224,7 @@ stale-instance refusal, zero replay on ambiguous submission.
 
 Slow healthy startup can hit the ceiling. Measure first-index builds and other representative workloads
 to size it. Persistent failures can exhaust restart budgets. Pre-arm hangs, uninterruptible kernel waits
-and supervisor outages remain outside the guarantee. During the bootstrap read, the provisional 1,200-second fallback can outlast a shorter configured ceiling.
+and supervisor outages remain outside the guarantee. Interpreter startup before the launcher first runs is outside enforcement. The provisional 1,200-second interval can outlast a shorter configured ceiling through timer replacement.
 Suspend and clock steps rely on kernel semantics above, with optional disposable-VM verification. The swap-to-READY has the CPython dispatch
 and GIL limits described above. A dependency that replaces or masks SIGALRM can defeat the hard gate
 before any Python integrity check runs. A stale systemd unit or a drop-in can preempt an otherwise
@@ -226,24 +235,15 @@ On `teo-mbp-m5` (Darwin arm64, Python 3.11.15), a disposable
 `./venv/bin/python -B -I -S -` probe held the lock across delivery. A real alarm
 made pending before the swap and unblocked before READY exited 75. Injected
 delivery after swap and disarm returned 75 before READY and survived (0) after
-READY. The XNU late callout itself and product paths remain untested.
-## Blocking review closure in the design
+READY. The XNU late callout itself remains untested.
+## Design review closure
 
 | Review | Finding | Design closure |
 | --- | --- | --- |
 | Rev2 | Handoff window | Lock-free handler exits 75 before READY, yields after READY. Minimal commit window and probe evidence above. |
-| Rev2, rev3, rev4 | s6 redirect | Single classification before both timers, reused by dispatch. Stall and both heartbeat fixtures cover survival. |
+| Rev2, rev3, rev4 | s6 redirect | Single classification after the fallback arm, reused by dispatch. Stall and both heartbeat fixtures cover survival. |
 | Rev2, rev3 | systemd notify | Send with the owner alarm armed, then commit READY. Bounded failure and retry, finite unit, reload and rollout checks. |
 | Rev2 | Legacy entry | Early arm for `cli.py --gateway`, shared override, and explicit coverage of loop entry paths. |
 | Rev3 | launchd wrapper | Owner wait beats held-open pipes. Bounded drain and generated-wrapper acceptance. |
 | Rev3, rev4 | Pre-override interval | Explicit fallback exception, elapsed budget charged from entry and separate stall tests. |
 | Rev4 | Reader parity | Shared ruamel parser, profile and config selection, dotenv snapshot, overlay, validation and parity fixtures. |
-
-Review threads (all `gpt-6.2-sol`): rev2 `01a23c0e-676e-7122-a60c-b8dbb4e2f023`, rev3
-`01a23c14-bdaf-72d3-a212-666a48fc60e6`, rev4 `01a23c19-b5c3-7253-b349-46648c958894`.
-
-Model · `gpt-6.2-sol`
-
-```dispatch-outcome
-{"accomplished":"partial","evidence":{"artifacts":["handoffs/DESIGN-TH1-2663.md","handoffs/STATUS.md"],"commands":["git log -2 --oneline","source inspection of YAML, env loading, gateway entry and launchd generation","git diff --check","wc -l handoffs/DESIGN-TH1-2663.md handoffs/STATUS.md"]},"blocker_category":"none","remaining_work":["Review revision 5","Implement and run focused tests and isolated m5 acceptance","Record systemd activation and retry at WSL rollout"]}
-```

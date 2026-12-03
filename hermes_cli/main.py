@@ -8,7 +8,15 @@ Usage:
     hermes <cmd> --help        # Per-command help
 """
 
-# hermes_bootstrap must be the very first import — it sets up UTF-8 stdio on
+import sys
+
+from hermes_startup_deadline import arm as _arm_startup_deadline, gateway_entry as _gateway_entry
+
+_gateway_owner_candidate = _gateway_entry(sys.argv[1:])
+if _gateway_owner_candidate:
+    _arm_startup_deadline()
+
+# hermes_bootstrap must precede application imports — it sets up UTF-8 stdio on
 # Windows (no-op on POSIX). Guarded: after a ``git pull`` / interrupted
 # ``hermes update`` the editable install's ``.pth`` may not list it yet; crashing
 # here would block ``hermes update``.
@@ -45,34 +53,10 @@ _bootstrap_root = os.path.realpath(os.path.join(os.path.dirname(__file__), os.pa
 if _bootstrap_root not in sys.path:
     sys.path.insert(0, _bootstrap_root)
 from hermes_cli import _startup_fast
-import itertools
 
 # A literal ``~``/``$VAR`` in HERMES_HOME (fish, or any quoted value) must become absolute
 # before the first reader — otherwise it resolves against cwd and scaffolds <cwd>/~/.hermes.
 _startup_fast.normalize_hermes_home_env()
-
-# Startup-liveness watchdog: for gateway runs, arm BEFORE the heavy import
-# graph below — an import-time deadlock (native-extension init, contended
-# import lock) is exactly the "wedged before the event loop, no logs, live
-# PID" class it exists for. ``hermes_startup_watchdog`` is stdlib-only so it
-# cannot itself wedge. The match requires the ADJACENT pair ``gateway run``
-# (wherever global flags like ``-p <profile>`` put it) so unrelated commands
-# mentioning both words never arm a 300s hard-exit timer. Foreground runs arm
-# too — a pre-loop wedge is just as dead without a supervisor; GatewayRunner
-# disarms once the event loop is live.
-def _argv_is_gateway_run(argv: list) -> bool:
-    return any(a == "gateway" and b == "run" for a, b in itertools.pairwise(argv))
-
-
-if _argv_is_gateway_run(sys.argv[1:]):
-    try:
-        from hermes_startup_watchdog import arm_startup_watchdog as _arm_sw
-
-        _arm_sw()
-        del _arm_sw
-    except Exception:
-        pass
-
 
 def _exit_after_oneshot(rc: object) -> None:
     """Exit one-shot mode without letting late native finalizers change rc.
@@ -398,25 +382,13 @@ def _under_gateway_supervisor(argv: list) -> bool:
 
 
 def _s6_supervised_gateway_run(argv: list) -> bool:
-    """A bare ``gateway run`` inside the s6 image names the ``gateway-default`` slot too.
+    """A managed container CMD starts the launch slot even with a sticky profile."""
+    if _gateway_entry(argv) != "run":
+        return False
+    from hermes_cli.gateway_startup_deadline import classify_s6
+    from hermes_constants import get_process_hermes_home
 
-    ``_maybe_redirect_run_to_s6_supervision`` turns it into a start of the supervised slot for the
-    current profile, and it is the image's own CMD. Following the sticky ``active_profile`` there
-    started that profile's named slot on every container boot: the one the boot reconciler just
-    registered down, because a started named slot is a second gateway beside the multiplexer.
-    ``--no-supervise`` (or any abbreviation argparse accepts) keeps the foreground run, which follows
-    ``active_profile`` as before (#22502).
-    """
-    words = [a for a in argv if not a.startswith("-")]
-    if words[:2] != ["gateway", "run"]:
-        return False
-    if os.environ.get("HERMES_GATEWAY_NO_SUPERVISE", "").lower() in ("1", "true", "yes"):
-        return False
-    from hermes_cli.service_manager import _s6_running
-    if not _s6_running():
-        return False
-    from hermes_cli._parser import gateway_run_no_supervise  # the container boot's own decision
-    return not gateway_run_no_supervise(argv)
+    return classify_s6(argv, get_process_hermes_home())
 
 
 def explicit_cli_profile() -> str | None:
@@ -507,6 +479,26 @@ if __name__ == "__main__" and getattr(sys.modules.get("__main__"), "__file__", N
     # override on the stripped argv, and `--profile default` would fall to the sticky profile.
     sys.modules.setdefault("hermes_cli.main", sys.modules["__main__"])
 _apply_profile_override()
+if _gateway_owner_candidate:
+    from hermes_cli import gateway_startup_deadline as _gateway_deadline_config
+    from hermes_startup_deadline import retire as _retire_startup_deadline
+
+    _arm_startup_deadline()
+    if _gateway_owner_candidate == "run":
+        from hermes_constants import get_hermes_home as _startup_home
+
+        _boot_env = _gateway_deadline_config.startup_environment(_startup_home())
+        if _gateway_deadline_config.classify_s6(sys.argv[1:], _startup_home(), env=_boot_env):
+            _retire_startup_deadline(redirect=True)
+        else:
+            _gateway_deadline_config.configure(env=_boot_env)
+            try:
+                from hermes_startup_watchdog import arm_startup_watchdog as _arm_sw
+
+                _arm_sw()
+            except Exception:
+                pass  # The diagnostic watchdog is best-effort.
+        del _boot_env
 # ``-p``/active_profile re-homed the process after hermes_bootstrap ran: re-point the temp vars
 # at THIS home's scratch dir (a user-set TMPDIR is still left alone).
 try:

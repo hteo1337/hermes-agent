@@ -3147,6 +3147,14 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
         env_lines = _ld_library_path_line(system=False)
         wanted_by = "default.target"
 
+    from hermes_cli.gateway_startup_deadline import resolve_startup_hard_timeout
+    from hermes_startup_deadline import DEFAULT_SECONDS
+    from hermes_yaml import YAMLError
+
+    try:
+        startup_ceiling = resolve_startup_hard_timeout(Path(hermes_home))
+    except (OSError, ValueError, YAMLError):
+        startup_ceiling = DEFAULT_SECONDS
     watchdog_seconds = _systemd_watchdog_seconds(hermes_home)
     systemd_type, systemd_watchdog_directives = "simple", ""
     if watchdog_seconds > 0:
@@ -3171,6 +3179,7 @@ Wants=network-online.target
 
 [Service]
 Type={systemd_type}
+TimeoutStartSec={startup_ceiling + 60:g}s
 {systemd_watchdog_directives}{identity_lines}ExecStart={_systemd_command(start)}
 WorkingDirectory={working_dir}
 {env_lines}Environment="PATH={sane_path}"
@@ -4460,6 +4469,9 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
     kill an existing instance first (avoids systemd restart loops); force: skip the supervised guard;
     idle_exit: a client auto-started this unsupervised gateway, so it exits once idle
     (``gateway.unmanaged_idle_exit_seconds``)."""
+    from hermes_cli.gateway_startup_deadline import configure
+
+    configure()
     _guard_official_docker_root_gateway()
     _attach_to_host_gateway_or_guard(force=force, replace=replace)
     _guard_supervised_gateway_conflict(force=force)
@@ -4730,7 +4742,7 @@ def _service_call(backend: str, verb: str, system: bool | None = False) -> None:
 # Main Command Handler
 # =============================================================================
 
-def _dispatch_via_service_manager_if_s6(action: str, profile: str | None = None) -> bool:
+def _dispatch_via_service_manager_if_s6(action: str, profile: str | None = None, *, classified=False) -> bool:
     """Dispatch start/stop/restart via s6 inside an s6 container; True iff dispatched (caller returns).
     Profile defaults to the current one; missing slot / s6 errors become actionable CLI messages."""
     from hermes_cli.service_manager import (
@@ -4738,11 +4750,16 @@ def _dispatch_via_service_manager_if_s6(action: str, profile: str | None = None)
         register_unregistered_profile_gateway,
     )
 
-    if detect_service_manager() != "s6":
+    if not classified and detect_service_manager() != "s6":
         return False
     if profile is None:
         profile = _current_profile_name()  # root home (Docker /opt/data included) is gateway-default
-    mgr = get_service_manager()
+    if classified:
+        from hermes_cli.service_manager import S6ServiceManager
+
+        mgr = S6ServiceManager()
+    else:
+        mgr = get_service_manager()
     if action not in ("start", "stop", "restart"):
         return False
     service = f"gateway-{profile}"
@@ -4820,19 +4837,24 @@ def _maybe_redirect_run_to_s6_supervision(args) -> bool:
     ``HERMES_S6_SUPERVISED_CHILD`` (set by ``S6ServiceManager._render_run_script``) marks the supervised
     child, which must run in foreground or we'd recurse run → start → run; ``--no-supervise`` /
     HERMES_GATEWAY_NO_SUPERVISE=1 opts out (CI smoke, debugging)."""
-    no_supervise = getattr(args, "no_supervise", False) or \
-        os.environ.get("HERMES_GATEWAY_NO_SUPERVISE", "").lower() in ("1", "true", "yes")
-    # HERMES_S6_SUPERVISED_CHILD: we ARE the supervised child; fall through so the gateway starts.
-    if no_supervise or os.environ.get("HERMES_S6_SUPERVISED_CHILD"):
-        return False
-    if not _dispatch_via_service_manager_if_s6("start"):
-        return False
-    # This process never reaches a GatewayRunner, so the watchdog armed by hermes_cli.main's argv
-    # fast-path has no other disarm site: the in-process heartbeat below parks with zero CPU and no
-    # progress lease, which the watchdog reads as a startup deadlock and os._exit(75)s the CMD process.
-    from hermes_startup_watchdog import disarm_startup_watchdog
+    from hermes_cli.gateway_startup_deadline import s6_redirect
 
-    disarm_startup_watchdog()
+    redirect = s6_redirect()
+    if redirect is False:
+        return False
+    if redirect is None:
+        # Direct callers without the process entry hook retain the ordinary dispatch contract.
+        if (getattr(args, "no_supervise", False)
+                or os.environ.get("HERMES_GATEWAY_NO_SUPERVISE", "").lower() in ("1", "true", "yes")
+                or os.environ.get("HERMES_S6_SUPERVISED_CHILD")):
+            return False
+        if not _dispatch_via_service_manager_if_s6("start"):
+            return False
+        from hermes_startup_watchdog import disarm_startup_watchdog
+
+        disarm_startup_watchdog()
+    elif not _dispatch_via_service_manager_if_s6("start", classified=True):
+        return False
     # Breadcrumb on stderr (keep stdout clean for scripts); gateway logs follow via s6-log.
     print(
         "→ gateway is now running under s6 supervision (auto-restart on crash,\n"
@@ -5578,3 +5600,7 @@ def _gateway_command_inner(args):
     handler = _GATEWAY_SUBCOMMANDS.get(getattr(args, "gateway_command", None))
     if handler is not None:
         handler(args)
+        if handler is _cmd_restart:
+            from hermes_startup_deadline import retire
+
+            retire()
