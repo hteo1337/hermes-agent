@@ -1,39 +1,28 @@
 # TH1-2663 · Bound gateway startup with an owner-side kernel timer
 
-Revision 2 · Security lane · `dispatch/TH1-2663` at `5a21c09f8d3`
+Revision 3 · Security lane · `dispatch/TH1-2663` · base `5a21c09f8d3` · rev2 `5650dcb8566`
 
 ## Decision
 
-Use the POSIX one-shot `signal.setitimer(ITIMER_REAL, ceiling)` with SIGALRM at
-SIG_DFL and unblocked. The kernel's default action terminates the gateway even
-when Python cannot acquire the GIL. Fleet delivery remains checkout plus restart,
-with no native extension or build step. Scope the timer to macOS and Linux
-(including WSL and s6); keep existing watchdog behavior on Windows.
+Arm POSIX `signal.setitimer(ITIMER_REAL, ceiling)` once per boot with SIGALRM
+unblocked and at SIG_DFL. Its default action kills even under a GIL-held hang.
+Fleet delivery stays checkout plus restart, with no native extension. Scope the
+gate to macOS and Linux (including WSL and s6). Keep Windows watchdog behavior.
+Linux CLOCK_MONOTONIC and XNU microuptime/non-continuous callouts exclude
+suspend and ignore settimeofday. Use `time.monotonic()` for the awake deadline.
 
-Linux uses CLOCK_MONOTONIC for this timer. XNU uses microuptime and a
-non-continuous callout. Both exclude suspend and ignore settimeofday. Use
-`time.monotonic()` for the awake deadline comparison on these platforms. Sleep
-pauses the budget and progress leases cannot move it.
+Arm 1,200 awake seconds before config, heavy imports where possible, and owner
+discovery. Read `gateway.startup_hard_timeout_seconds` once for the owning profile.
+Accept positive, finite, timer-representable numbers, excluding booleans. Invalid
+values use the fatal-config path. Apply configured duration minus original elapsed
+time, with immediate exit 75 if the fallback or the new deadline already elapsed.
+Round positive sub-resolution intervals up to one tick. Keep the fallback live
+until replacement. Progress leases, reloads and client retries never renew it.
 
-The fallback is 1,200 awake seconds, armed at the earliest gateway-run entry
-before config, heavy imports where the entry permits, and owner discovery. Read
-`gateway.startup_hard_timeout_seconds` once for the owning profile. Accept a
-finite positive numeric duration representable by the platform timer, reject
-booleans and invalid or unrepresentable values via the fatal-config path.
-Re-arm for configured duration minus elapsed time from the original arm-time
-sample. A remaining duration at or below zero expires immediately with 75.
-Keep the fallback active during config resolution and up to its replacement.
-If the fallback has already expired, treat it as expiry even when the new value
-would extend it. Round a positive sub-resolution duration up to a nonzero timer
-tick. Later reloads, progress and retries by clients never renew this boot.
-
-Python watchdogs still provide progress-sensitive diagnostics. A Python-only
-deadline cannot cover a GIL-held hang. A supervisor-only timeout misses standalone
-and does not provide a common readiness contract across managers. A client-side
-guarded replacement still races the identified owner's transition to READY.
-Keep TH1-2662's exact expected-owner guard for verified upgrades. Startup recovery
-uses self-exit and existing ownership arbitration, without a client stop or a
-durable stop claim.
+Python watchdogs retain progress diagnostics. Owner self-exit covers unattended
+expiry even without a supervisor or a working Python thread. Preserve TH1-2662's
+exact expected-owner guard for verified upgrades. Startup recovery uses existing
+ownership arbitration without a client stop or durable stop claim.
 
 ## State machine
 
@@ -54,97 +43,132 @@ same lock used by both Python watchdogs, commit READY in this exact order.
    from the original arm-time sample. At or after the deadline, claim EXPIRED and
    exit 75 without committing. If a Python watchdog already owns EXPIRED, leave
    admissions closed and allow that exit or the kernel deadline to finish.
-2. Install `signal.signal(SIGALRM, _noop)`.
+2. Install `signal.signal(SIGALRM, _deadline_handler)`. The handler reads
+   state without the lock (the main thread may already hold it), returns for
+   READY, and otherwise calls `os._exit(75)`.
 3. Cancel with `signal.setitimer(ITIMER_REAL, 0)`.
-4. Set state READY.
-5. Publish readiness and admit work. Update the descriptor on the owner loop
-   without an intervening await, then send systemd READY and start its watchdog.
-   Keep external publication and diagnostics outside the lock. Early identify
-   continues to report starting, and externally visible admission opens only
-   after the descriptor publication.
+4. Store READY.
+5. Release the lock. Publish on the owner loop with no intervening await.
+   In notify mode send READY=1 successfully before publishing the local
+   descriptor and opening admission. Start systemd watchdog feeding only after
+   successful notification. Early identify reports starting until descriptor
+   publication. Diagnostics and hosted-service startup follow the commit.
 
-XNU can post SIGALRM after cancellation returns. If the kernel acted under
-SIG_DFL before step 2, the process is dead. After the handler swap, a pending or
-late signal is harmless. Leave the handler installed for the life of the image.
-A caught disposition resets to SIG_DFL across execve. SIG_IGN would survive exec
-and silently change the behavior of tool subprocesses. Keep the lock section
-free of I/O, callbacks or awaits. A watchdog waiting on the lock after a
-successful commit must abandon any pre-ready expiry.
+The swap through the READY store consists solely of the two signal operations
+and the state store. Prepare arguments and use a plain state slot. There are no
+callbacks other than signal delivery, lock acquisitions, I/O, logging or awaits.
+The calls update kernel signal/timer state without waiting for a worker or peer.
+A GIL-held stall inside these few bytecodes is still unbounded by this design.
+Before the swap the default action can kill without Python. A SIGALRM handled
+after the swap and before READY exits 75, including one pending at the swap or
+posted by XNU after cancellation. That covers the stale deadline sample when
+the expiry signal is handled in the window. A signal first handled after READY
+returns. CPython dispatch can lag kernel posting, and a disarm before posting
+can cancel the alarm. This is a deadline check plus signal arbitration, with a
+narrow handoff window. Keep the caught disposition for the life of the image
+so tool execs get SIG_DFL. A waiting startup watchdog rechecks state under the
+lock and drops a stale expiry after READY.
 
-Reserve SIGALRM and ITIMER_REAL for the gateway. The source scan found the
-other Hermes SIGALRM use in `hermes_cli/cli_single_query.py`, a separate command.
-Check the disposition and timer periodically from the existing Python watchdog
-while STARTING, including after its normal loop-bind handoff where enabled.
-A detected change claims EXPIRED before diagnostics, logs a critical error via
-the bounded diagnostic path and exits 75. Also check at the READY boundary.
-A periodic check is best effort, especially if Python is wedged or disabled.
-Python's `getsignal` can miss a disposition changed directly by native code.
-Reserve the signal in dependency review and test that boot libraries leave it
-alone. A fork child inherits the disposition and mask but no interval timer.
-It must discard inherited gate state and never use the parent's lock or expiry
-authority. Exec preserves an active interval timer and resets caught handlers.
-A supported gateway re-exec must explicitly establish SIG_DFL and an unblocked
-mask and replace any inherited timer before config or threads. A same-boot
-pre-ready exec carries the original awake deadline and re-arms only its remaining
-time. A new boot after READY starts a fresh budget. Audit ordinary child exec
-paths for default SIGALRM and no inherited timer.
+Reserve SIGALRM and ITIMER_REAL. The other Hermes SIGALRM use is the separate
+`hermes_cli/cli_single_query.py` command. Check disposition and timer at READY
+and periodically from existing Python watchdogs while STARTING, including after
+loop bind when enabled. On change, claim EXPIRED before bounded critical logging
+and exit 75. Integrity checks are best effort and `getsignal` can miss native
+changes. Audit dependencies and test boot libraries for signal ownership.
+
+Fork clears the timer but inherits mask and disposition. Discard inherited gate
+state in the child without using its parent's lock or expiry authority. Exec
+preserves the timer and resets caught handlers. A supported pre-ready gateway
+re-exec explicitly establishes SIG_DFL and an unblocked mask and re-arms the
+original deadline's remainder before config or threads. A new boot after READY
+gets a fresh budget. Audit ordinary child exec for default SIGALRM and no timer.
 
 ## Files and functions
 
-- `hermes_startup_watchdog.py` and a small stdlib-only sibling for hard-gate
-  ownership. Place fallback arming at the early `hermes_cli/main.py`
-  `_argv_is_gateway_run` hook ahead of the optional soft watchdog and its
-  exception suppression. Cover `hermes_cli/gateway.py::run_gateway` and
-  `gateway/run.py::main` before their config and ownership checks. Keep
-  `gateway/run.py::start_gateway` delegating lifecycle; embedded or test runners
-  must explicitly opt into process-wide ownership via their process entry.
-- `hermes_cli/gateway.py::_apply_startup_watchdog_config` and the direct
-  `gateway.run` entry apply the hard value with one shared validator, including
-  explicit config-file launches. Add the key to `hermes_cli/config_defaults.py`
-  and gateway config reference with awake-time, override and sizing semantics.
-  Soft-watchdog opt-out does not disable the hard timer. Log arm, re-arm and
-  READY outside the critical path, with PID and budget or elapsed time. The
-  supervisor records the signal when kernel expiry prevents application logging.
-- `hermes_startup_watchdog.py::StartupWatchdogHandle._fire` and its exit escort,
-  plus `gateway/run_startup_liveness.py::start_loop_liveness_guards` and
-  `gateway/shutdown_watchdog.py::start_loop_liveness_watchdog`'s fatal branch.
-  Claim pre-ready expiry before dumps, ledger updates or exit escort creation.
-  Keep startup and runtime probe epochs distinct. Drop pre-ready strikes at
-  READY and require fresh post-ready misses before a runtime liveness exit.
-- `gateway/run_bootstrap.py::_start_gateway_runtime` and
-  `gateway/run_runtime.py::publish_gateway_runtime_ready` commit at the existing
-  publication boundary. Audit `gateway/control_socket.py::_session_ticket`, the
-  session API and inbound admission for early work. Preserve early identify
-  during store opens and keep ticket minting and session work behind READY.
-- `hermes_cli/gateway_runtime.py::ensure_gateway_runtime` and
-  `hermes_cli/gateway_runtime_replace.py::replace_incompatible_owner` preserve
-  starting-owner protection on both observation and replacement recheck,
-  including legacy identify. Preserve profile reservations, instance locking,
-  and PID/start fingerprint checks in `gateway/status.py`. Exercise two
-  Desktop-equivalent callers and a CLI caller through isolated client code.
-- `hermes_cli/gateway.py::generate_systemd_unit` currently emits `Type=notify`
-  with `NotifyAccess=main` and `WatchdogSec` when watchdog is enabled, and
-  inherits the manager's startup timeout. Emit `TimeoutStartSec=infinity` for
-  notify mode on supported Linux/WSL. An arbitrary finite config override could
-  exceed a static supervisor timeout. Preserve the existing READY notification,
-  runtime watchdog, stop deadline, and restart/fatal-config policies. Verify the
-  effective unit after rollout, including drop-ins.
-  [systemd.service](https://www.freedesktop.org/software/systemd/man/255/systemd.service.html)
+- Add a small stdlib-only hard-gate module beside `hermes_startup_watchdog.py`.
+  Arming and hard-config errors propagate outside existing soft-watchdog
+  suppression. The hard gate remains active with soft-watchdog opt-out.
+  Use a shared validator for the owning profile and explicit config files.
+  Add the key to `hermes_cli/config_defaults.py` and the gateway config reference.
+  Log arm, re-arm and READY outside the handoff with PID and budget or elapsed
+  time. The supervisor records signal death when app logging cannot run.
+- In `StartupWatchdogHandle._fire` and its exit escort, and in
+  `gateway/run_startup_liveness.py::start_loop_liveness_guards` and
+  `gateway/shutdown_watchdog.py::start_loop_liveness_watchdog`, claim startup
+  expiry before dumps, ledger updates or exit escort creation. Keep startup and
+  runtime probe epochs distinct. Drop pre-ready strikes at READY and require
+  fresh post-ready misses before a runtime liveness exit.
+- Commit in `gateway/run_bootstrap.py::_start_gateway_runtime` at
+  `gateway/run_runtime.py::publish_gateway_runtime_ready`. Audit
+  `gateway/control_socket.py::_session_ticket`, the session API and inbound
+  admission. Preserve early identify during store opens. Fence ticket minting
+  and session work until publication.
+- Preserve starting-owner protection on observation and replacement recheck,
+  including legacy identify, in `hermes_cli/gateway_runtime.py::ensure_gateway_runtime`
+  and `hermes_cli/gateway_runtime_replace.py::replace_incompatible_owner`.
+  Preserve reservations, instance locking and PID/start fingerprints in
+  `gateway/status.py`. Exercise two Desktop-equivalent callers and a CLI caller
+  through isolated client code.
+
+### Entry coverage
+
+| Path into the gateway loop | Hard-arm site and config |
+| --- | --- |
+| `hermes gateway run` / `python -m hermes_cli.main … gateway run` → `_cmd_run` → `run_gateway` → `asyncio.run` (`hermes_cli/gateway.py:4529`) | Early `hermes_cli/main.py:63` argv hook before the soft watchdog and heavy imports. Idempotent backstop at the start of `run_gateway` before conflict checks. Apply the shared hard override once alongside `_apply_startup_watchdog_config`, independently of its best-effort soft logic. |
+| Generated launchd and systemd services, the s6 supervised child, and detached launchers including Desktop/CLI `gateway ensure` and guarded restart successors | They launch `gateway run`, covered by the same hook and backstop. The s6 child has its own gate. The static s6 heartbeat does not run the loop. Windows keeps existing behavior. |
+| `gateway start` with no installed manager, foreground branch of `_cmd_start` | `run_gateway` backstop. Managed or detached branches go through the service or child above. Web `ops.start_gateway` spawns the CLI `gateway start`, and the web restart route dispatches lifecycle commands. Neither web process becomes an owner. |
+| `python -m gateway.run` / direct `gateway.run.main` → `asyncio.run` (`gateway/run.py:5069`) | Script/module `__main__` guard near the top after bootstrap, before the heavy imports, plus idempotent backstop at the start of `main`. Apply profile or explicit `--config` override before starting the loop. Library imports leave the gate alone. |
+| Legacy `python cli.py --gateway` / `cli.main(gateway=True)` → `_run_legacy_gateway` → `asyncio.run` (`cli.py:1619`) | Arm in the legacy entry before importing `gateway.run` and before the soft watchdog. Use an early script-only check before heavy CLI imports for the advertised invocation, and use the shared profile override. Retain the command because `cli_info_lines.py` advertises it and `gateway/run.py` documents it. Desktop's `update --gateway` flag is for update IPC. |
+| `gateway.run.start_gateway` → `gateway.run_bootstrap.start_gateway` | These are coroutine lifecycle functions, covered by their process callers above. Embedded/test callers explicitly opt in at their own process entry. The remaining `asyncio.run` matches drive other coroutines, including gateway chat/connection clients. |
+
+### s6 redirect and notify-mode publication
+
+- In `hermes_cli/gateway.py:4818`, after successful s6 start dispatch and before
+  printing or entering either heartbeat, retire under the startup lock. Honor
+  a prior expiry claim or an elapsed deadline. Swap SIGALRM to SIG_IGN, then
+  cancel ITIMER_REAL and mark the redirect retired so queued Python watchdog
+  actions yield. Stop the soft startup watchdog too. SIG_IGN discards pending
+  delivery and covers a late callout. It is confined to this terminal redirect:
+  service dispatch is already complete and the only exec is the same-PID
+  `sleep infinity` heartbeat. The OSError fallback parks in-process and neither
+  heartbeat path spawns tool subprocesses. Retain SIG_IGN on both paths.
+- At `gateway/run_shutdown.py:1611`, separate readiness notification from
+  `SystemdWatchdog.start()`. Detect notify mode from systemd's notification
+  socket and require success regardless of runtime watchdog availability.
+  Use `gateway/systemd_notify.py:21`'s nonblocking send result. Make at most
+  three immediate attempts after READY commit, then `os._exit(75)` if all fail.
+  Keep descriptor/admission closed until success. A successful send means the
+  datagram was queued. The manager's activation deadline covers missing
+  acceptance. Outside notify mode publish without a notification.
+- Generate finite `TimeoutStartSec=ceil(max(1200, configured_ceiling) + 60)s`
+  for notify units in `generate_systemd_unit` (Linux/WSL, user and system).
+  Read the target profile's value with the same validator. Verify the computed
+  duration is representable as a finite systemd timeout. The 60-second margin
+  covers pre-arm work and publication. Refresh/reload the unit for ceiling
+  increases before starting with the new override. Remove boot-time
+  `EXTEND_TIMEOUT_USEC` renewal in `gateway/run_adapters.py`; keep simple-unit,
+  runtime watchdog, stop deadline and restart/fatal-config policies.
+  Check the loaded setting after rollout with
+  `systemctl --user show -p TimeoutStartUSec <unit>` (omit `--user` for system
+  units), including any drop-ins, and confirm the unit becomes active.
+- Assumption: size the supervisor margin at 60 seconds and use three immediate
+  nonblocking notification attempts. For a post-READY publish hang, rely on
+  enabled runtime loop liveness with fresh probes and on systemd activation
+  timeout before the manager receives READY=1. Hard bounds on post-commit
+  publication, including a GIL-held hang outside those supervisor guarantees,
+  are out of scope.
 
 ## Retry and PR 4 failure modes
 
-launchd's wrapper reports signal death as 128 + signal, so SIGALRM yields 142
-and `SuccessfulExit=false` restarts. systemd records SIGALRM and restarts under
-`Restart=always`. The s6 finish policy restarts signal deaths, preserving its
-fatal-config disposition. Python expiry 75 also retries on these supervisors.
-The successor acquires ownership through the existing lock and starts its own
-budget. For standalone, the next `ensure` observes the dead owner, rechecks
-service ownership and reservations, and starts a fresh process. Client wait
-timeouts confer no stop authority.
+SIGALRM yields wrapper exit 142 under launchd (`SuccessfulExit=false` retries).
+systemd (`Restart=always`) and s6 retry signal deaths. All three retry exit 75
+and retain fatal-config policy. The successor takes the existing lock with a
+fresh budget. Standalone recovers on fresh `ensure` after rechecking service
+ownership and reservations. Client wait timeouts confer no stop authority.
 
 | PR 4 class | Failure and closure |
 | --- | --- |
-| Readiness race | fa96f660287 C2 and 1ae716df8d6 §1: the owner can become ready after identify. The loop commits before advertising or accepting work, with the kernel disposition swap arbitrating signal death. Early identify stays available. A legacy owner already wedged needs an operator upgrade/restart. |
+| Readiness race | fa96f660287 C2 and 1ae716df8d6 §1: the owner can become ready after identify. The loop commits before advertising or accepting work, with default signal death before the swap and handler exit 75 on pre-READY dispatch. Early identify stays available. A legacy owner already wedged needs an operator upgrade/restart. |
 | Double stop | fa96f660287 C3 and 1ae716df8d6 §2: competing clients or a stale A observation could stop successor B. Startup expiry only ever kills its own process. There is one Python expiry claim, and the still-armed kernel timer backs that claim. Verified upgrade retains the exact-owner guard. |
 | Crash with no retry | be5c254dfa9 #1–2 and 9fe5cf505f9 #1: a durable stop claim could outlive its stopper, and progress could keep an owner protected indefinitely. An armed owner self-expires without a durable claim. A supervisor observes death even if diagnostics stall. Standalone recovers on fresh demand. |
 | Wall clock | fa96f660287 C4: wall-clock jumps could extend or shorten a client's inferred deadline. The owner's awake clock measures the budget. A PID/start fingerprint is solely identity. Suspend consumes none of the budget. |
@@ -159,26 +183,27 @@ stale-instance refusal, zero replay on ambiguous submission.
 
 ## Test plan
 
-1. **Unit and subprocess contracts.** Use barriers to force READY before either
-   Python watchdog's claim and expiry before READY, including equality at the
-   deadline. Assert one winner, no ready publication, mint or work after expiry,
-   and no stale startup fatal action after READY. In disposable children check
-   a pending SIGALRM across the handler swap and one delivered after
-   cancellation. Use a test-only GIL-holding call such as `ctypes.PyDLL` into
-   libc sleep, with Python watchdogs disabled, and observe signal death
-   externally. Block Python expiry after EXPIRED is claimed and prove the
-   unchanged hard timer still kills it. Exercise mask, disposition and timer
-   ownership checks. Delay config, test shorter and longer valid overrides,
-   an elapsed override and invalid values, and assert one re-arm against the
-   original deadline despite repeated progress. Verify fork clears timers and
-   resets logical ownership, exec preserves a live timer and resets a caught
-   handler, and gateway re-exec explicitly re-arms the correct remaining budget.
+1. **Unit and subprocess contracts.** Force both watchdogs' claims before and
+   after READY, including deadline equality. Check one winner, no publication,
+   mint or work after expiry, and no stale startup fatal action after READY.
+   Hold the lock and test pending and injected pre-READY SIGALRM (75), plus
+   post-READY delivery (survives). With soft watchdogs disabled, hold the GIL
+   via `ctypes.PyDLL` into libc sleep and observe kernel signal death. Block
+   diagnostics after a Python EXPIRED claim and verify the timer still kills.
+   Exercise mask, disposition and timer ownership, delayed config, shorter and
+   longer overrides, elapsed/invalid values and the one re-arm despite progress.
+   Check fork clears timer/state, exec preserves the timer and resets caught
+   handlers, and gateway re-exec re-arms the original deadline's remainder.
 2. **Existing entry paths.** Use `scripts/run_tests.sh` for focused startup,
-   liveness, systemd unit, readiness/admission, guarded restart and ticket
-   contracts. Check generated notify and simple units and retry classification
-   for signal death versus exit 75 and fatal configuration. Verify suspend on
-   the target hosts with elapsed awake time and check clock adjustment only in
-   an isolated VM. Verify an interrupted store transaction can recover.
+   liveness, systemd, admission, guarded restart and ticket contracts. Verify
+   notify/simple units, finite target-profile durations and no progress
+   extensions. Test false then true notification, and persistent false → 75
+   without admission or watchdog feeds. Check retry classification for signal,
+   exit 75 and fatal configuration. Exercise legacy script and direct module
+   entry with delayed imports and an elapsed override. In an isolated Linux s6
+   fixture, run both heartbeat paths past the old deadline while s6 replaces an
+   expired owner and the successor becomes ready. Verify suspend via awake
+   elapsed time on target hosts, clock changes in an isolated VM, and interrupted store recovery.
 3. **Isolated m5 acceptance after implementation.** Use a private short root
    under this worktree's `.th1-2663-scratch/` with separate HOME, HERMES_HOME,
    HERMES_RUNTIME_DIR and XDG dirs. Use the worktree entry point, a clean env,
@@ -186,37 +211,39 @@ stale-instance refusal, zero replay on ambiguous submission.
    test-only latch in the startup path before READY. Give each run its own
    socket paths, check macOS length limits, and use only fixture PIDs and labels
    for cleanup. Never contact the live gateway or Desktop.
-   - **Supervised fixture.** Write a disposable launchd plist and logs inside
+   - **(a) Supervised fixture.** Write a disposable launchd plist and logs inside
      the scratch home, with a unique test label and `SuccessfulExit=false`.
      Bootstrap only that fixture in the test user domain. Hold the first start,
      record SIGALRM and wrapper exit 142, let the supervisor spawn a different
      PID/fingerprint, then observe ready identify and successful admission.
      Boot out only the fixture label and confirm cleanup.
-   - **Standalone.** Launch through `hermes gateway ensure`, hold the first
+   - **(b) Standalone.** Launch through `hermes gateway ensure`, hold the first
      boot, observe signal death and absence of a planned-stop marker. Issue a
      fresh ensure, observe a new PID/fingerprint and readiness, and check
      concurrent ensures converge on the same live owner.
-   - **Release before expiry.** Release the latch before the deadline, observe
+   - **(c) Release before expiry.** Release the latch before the deadline, observe
      READY and successful admission, then prove the same PID/fingerprint still
      serves after the old ceiling. Capture fixture argv, arm/re-arm/READY times,
      supervisor exit status and identify evidence for all three cases.
 
 ## Residual risks and design evidence
 
-A finite ceiling can abort slow healthy startup, including first-index builds.
-Measure representative workloads and document how to size the override.
-Persistent failures can consume the supervisor's restart budget indefinitely.
-Pre-arm loader or interpreter hangs, uninterruptible kernel waits and supervisor
-outage remain outside the guarantee. The READY critical section cannot tolerate
-blocking between the handler swap and commit, since the timer is already
-nonfatal at that point. A dependency that replaces or masks SIGALRM can defeat
-the hard gate before any Python integrity check runs. An operator systemd
-drop-in can restore an earlier start timeout.
+Slow healthy startup can hit the ceiling. Measure first-index builds and other
+representative workloads to size it. Persistent failures can exhaust restart
+budgets. Pre-arm hangs, uninterruptible kernel waits and supervisor outages
+remain outside the guarantee. The swap-to-READY section has the
+CPython dispatch and GIL limits described above. A dependency that replaces or
+masks SIGALRM can defeat the hard gate before any Python integrity check runs.
+A stale systemd unit or a drop-in can preempt an otherwise in-budget boot.
 
-On `teo-mbp-m5` (Darwin arm64, Python 3.11.15), a `./venv/bin/python -B`
-probe spawned two disposable children. One held a timer-generated SIGALRM
-pending, installed the handler, cancelled the timer and unblocked it. The other
-sent itself SIGALRM after the handler swap and cancellation to model late delivery.
-Each handler ran once and each child exited 0. This verifies handler delivery
-and survival. The probe did not reproduce the XNU callout race or run the
-gateway, launchd fixture, Desktop or product tests.
+On `teo-mbp-m5` (Darwin arm64, Python 3.11.15), a disposable
+`./venv/bin/python -B -I -S -` probe held the lock across delivery. A real alarm
+made pending before the swap and unblocked before READY exited 75. Injected
+delivery after swap and disarm returned 75 before READY and survived (0) after
+READY. The XNU late callout itself and product paths remain untested.
+
+Rev2 review model `gpt-6.2-sol`, thread `01a23c0e-676e-7122-a60c-b8dbb4e2f023`.
+
+```dispatch-outcome
+{"accomplished":"partial","evidence":{"artifacts":["handoffs/DESIGN-TH1-2663.md","handoffs/STATUS.md"],"commands":["./venv/bin/python -B -I -S - (pending=75, between=75, after=0)","rg -n -- --gateway","rg -n 'start_gateway\\(|asyncio.run\\(' gateway hermes_cli cli.py","git diff --check"]},"blocker_category":"none","remaining_work":["Review revision 3","Implement and run focused and isolated supervisor and m5 acceptance tests"]}
+```
