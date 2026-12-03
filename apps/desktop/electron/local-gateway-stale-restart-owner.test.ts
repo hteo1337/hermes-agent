@@ -10,7 +10,7 @@ test('a second owner on the same stale code is restarted, while a served sibling
   const stale = { gateway: 'old', client: 'new' }
 
   const owner = (profile_id: string, control_home: null | string = null) =>
-    ({ profile_id, control_home, instance_id: 'i', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1', capabilities: [], supervisor: 'none' })
+    ({ profile_id, control_home, instance_id: 'i', pid: 321, start_time: 12345, authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1', capabilities: [], supervisor: 'none' })
 
   expect(await restart(owner('/h'), stale)).not.toBeNull()
   expect(await restart(owner('/h/profiles/work'), stale)).not.toBeNull()

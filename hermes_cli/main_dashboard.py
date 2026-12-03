@@ -245,7 +245,7 @@ def _pid_unified_cgroup_entries(pid: int):
             yield parts[1]
 
 
-def _get_systemd_service_for_pid(pid: int) -> str | None:
+def _get_systemd_service_for_pid(pid: int, *, strict: bool = False) -> str | None:
     """The systemd service unit that supervises *pid* (``hermes-serve.service``), or None.
 
     A ``.service`` cgroup alone only says where the process was started: a dashboard launched by
@@ -258,23 +258,37 @@ def _get_systemd_service_for_pid(pid: int) -> str | None:
     for cg_path in _pid_unified_cgroup_entries(pid):
         if cg_path.endswith(".service"):
             svc_name = cg_path.rsplit("/", 1)[-1]
-            if svc_name and _unit_main_pid_is(svc_name, cg_path, pid):
+            if svc_name and _unit_main_pid_is(svc_name, cg_path, pid, strict=strict):
                 return svc_name
     return None
 
 
-def _unit_main_pid_is(svc_name: str, cgroup_path: str, pid: int) -> bool:
+def _unit_main_pid_is(svc_name: str, cgroup_path: str, pid: int, *, strict: bool = False) -> bool:
     """True when *svc_name*'s live ``MainPID`` is *pid* (read-only ``systemctl show``)."""
     scope = _extract_scope_from_cgroup(cgroup_path)
     scopes = {"user": [["--user"]], "system": [[]]}.get(scope or "", [[], ["--user"]])
+    failure = None
     for scope_args in scopes:
         try:
             result = _run_probe(
                 ["systemctl", *scope_args, "show", svc_name, "--property=MainPID", "--value"], timeout=10)
-        except _SYSTEMCTL_ERRORS:
+        except _SYSTEMCTL_ERRORS as exc:
+            failure = exc
             continue
-        if result.returncode == 0 and (result.stdout or "").strip() == str(pid):
-            return True
+        if result.returncode == 0:
+            if (result.stdout or "").strip() == str(pid):
+                return True
+        elif strict:
+            stderr = (result.stderr or "").lower()
+            if "system has not been booted with systemd" in stderr:
+                continue
+            if ("failed to connect to bus" in stderr
+                    and ("no such file or directory" in stderr or "no medium found" in stderr)
+                    and not Path("/run/systemd/system").is_dir()):
+                continue
+            failure = subprocess.CalledProcessError(result.returncode, result.args, result.stdout, result.stderr)
+    if strict and failure is not None:
+        raise failure
     return False
 
 
@@ -292,11 +306,11 @@ def _get_pid_cgroup_path(pid: int) -> str | None:
     return next(_pid_unified_cgroup_entries(pid), None)
 
 
-def _systemd_owner_for_pid(pid: int) -> tuple[str, str | None] | None:
+def _systemd_owner_for_pid(pid: int, *, strict: bool = False) -> tuple[str, str | None] | None:
     """``(unit, scope)`` of the systemd unit whose live ``MainPID`` is *pid*; ``None`` when no unit
     provably owns it (see :func:`_get_systemd_service_for_pid`). Scope is ``user``/``system`` or
-    ``None`` when the cgroup path does not say."""
-    unit = _get_systemd_service_for_pid(pid)
+    ``None`` when the cgroup path does not say. Strict probes raise on unresolved systemctl failures."""
+    unit = _get_systemd_service_for_pid(pid, strict=True) if strict else _get_systemd_service_for_pid(pid)
     if unit is None:
         return None
     return unit, _extract_scope_from_cgroup(_get_pid_cgroup_path(pid) or "")

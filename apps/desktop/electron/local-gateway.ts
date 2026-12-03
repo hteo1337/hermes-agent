@@ -74,6 +74,8 @@ export interface GatewayEndpoint {
   control_home?: string | null
   /** Commit the owner booted from; null when it cannot name one (see `client_code_sha`). */
   code_sha?: string | null
+  pid?: number | null
+  start_time?: number | null
 }
 
 /** Requests a restart of a ready owner whose code differs from this client's. Resolves as soon as the
@@ -90,25 +92,26 @@ export function gatewayOwnerProfile(endpoint: GatewayEndpoint): string {
   return path.basename(path.dirname(home)) === 'profiles' ? path.basename(home) : 'default'
 }
 
-/** `hermes --profile P gateway restart --detach`: without a service, the CLI would otherwise run the
- *  replacement as this bounded client, a child its timeout kills. A runtime older than `--detach`
- *  names the flag argparse rejects (exit 2); it gets its old restart, which still works wherever a
- *  service owns the gateway, instead of no restart at all. */
+export interface GatewayOwnerIdentity {
+  pid: number
+  start_time: number
+}
+
+/** Pass the identity from the same ensure reply that supplied the stale code SHA. */
 export async function runGatewayOwnerRestart(
   run: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>,
-  ownerProfile: string
+  ownerProfile: string,
+  owner: GatewayOwnerIdentity
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const args = ['--profile', ownerProfile, 'gateway', 'restart']
-  const result = await run([...args, '--detach'])
-
-  return result.code === 2 && /unrecognized arguments:.*--detach/.test(result.stderr) ? run(args) : result
+  return run(['--profile', ownerProfile, 'gateway', 'restart', '--detach',
+    '--expected-owner', String(owner.pid), String(owner.start_time)])
 }
 
 /** One restart per (owner process, stale gateway, client) per Desktop process. An owner a restart cannot move
  *  (a service unit pinned to another checkout) is then attached as-is instead of being restarted
  *  on every dial. */
 export function createStaleGatewayRestarter(
-  restart: (ownerProfile: string) => Promise<void>,
+  restart: (ownerProfile: string, owner: GatewayOwnerIdentity) => Promise<void>,
   log: (message: string) => void
 ): StaleGatewayRestart {
   // Concurrent dials (primary + a served profile) that see the same stale owner share ONE restart;
@@ -116,7 +119,17 @@ export function createStaleGatewayRestarter(
   const restarts = new Map<string, { done: boolean; promise: Promise<void> }>()
 
   return async (endpoint, stale) => {
-    const key = `${gatewayOwnerProfile(endpoint)}\n${stale.gateway}\n${stale.client}`.toLowerCase()
+    const { pid, start_time } = endpoint
+
+    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 1 ||
+        typeof start_time !== 'number' || !Number.isSafeInteger(start_time) || start_time <= 0) {
+      log('[gateway] stale owner identity unavailable; skipping restart and attaching as-is')
+
+      return null
+    }
+
+    const ownerProfile = gatewayOwnerProfile(endpoint)
+    const key = `${ownerProfile}\n${stale.gateway}\n${stale.client}`.toLowerCase()
     const pending = restarts.get(key)
 
     if (pending && !pending.done) {
@@ -130,7 +143,7 @@ export function createStaleGatewayRestarter(
     }
 
     log(`[gateway] owner runs ${stale.gateway} but this Hermes is ${stale.client}; restarting it`)
-    const entry = { done: false, promise: restart(gatewayOwnerProfile(endpoint)).catch(() => undefined) }
+    const entry = { done: false, promise: restart(ownerProfile, { pid, start_time }).catch(() => undefined) }
     restarts.set(key, entry)
     void entry.promise.then(() => { entry.done = true })
 

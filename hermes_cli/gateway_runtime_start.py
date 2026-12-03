@@ -69,7 +69,7 @@ CLIENT_ELEVATED_REMEDY = (
 
 
 def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
-                            force: bool = False) -> subprocess.Popen | GatewayJob:
+                            force: bool = False, no_supervise: bool = False) -> subprocess.Popen | GatewayJob:
     """Request a daemon, not readiness. Refuse Windows no-breakaway fallback.
 
     No --replace, persistence, login changes, elevation, shell, or inherited stdio.
@@ -78,6 +78,7 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     Desktop's ``gateway ensure``, which keeps its attached gateway for the app's lifetime).
     ``force``: a ``gateway restart --force --detach`` replacement keeps the ``--force`` its old owner
     needed (a named profile under a multiplexer), or it exits on the run-side guard.
+    ``no_supervise`` prevents a guarded replacement from redirecting to s6 start.
     """
     from hermes_dir_acl import TOKEN_ELEVATION_TYPE_DEFAULT, process_elevation_type, process_is_elevated
     # Only a split (UAC) token has a normal twin to lock out. With none (UAC off, the built-in
@@ -101,7 +102,8 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     from pm.environments import named_install_state_dir
     python = sys.executable if named_install_state_dir() is not None else get_python_path()
     command = [python, "-m", "hermes_cli.main", *selector, "gateway", "run", "--quiet",
-               *(["--idle-exit"] if idle_exit else []), *(["--force"] if force else [])]
+               *(["--idle-exit"] if idle_exit else []), *(["--force"] if force else []),
+               *(["--no-supervise"] if no_supervise else [])]
     # The target profile's own secrets, never the launching client's: a `hermes -p work` client's
     # dotenv would otherwise become the default daemon's frozen launch env (host_gateway_child_env).
     from terminal_backends.local import gateway_child_env
@@ -155,13 +157,14 @@ def os_refusal(exc: OSError) -> str | None:
     return ": ".join(part for part in (code, exc.strerror) if part) or None
 
 
-def start_detached_replacement(profile_home: Path, *, force: bool = False) -> int:
+def start_detached_replacement(profile_home: Path, *, force: bool = False, no_supervise: bool = False) -> int:
     """``gateway restart --detach`` with no service: start the stopped owner's replacement the way
     ``gateway ensure`` starts an absent one. In the foreground, the restarting client (Desktop's
     bounded, piped call) would itself become the long-lived gateway it only meant to restart."""
     import time
     try:
-        spawn_unmanaged_gateway(profile_home, deadline=time.monotonic() + 30, force=force)
+        spawn_unmanaged_gateway(profile_home, deadline=time.monotonic() + 30, force=force,
+                                no_supervise=no_supervise)
     except RuntimeStartError as exc:
         print(f"✗ Could not start the gateway in the background: {exc}"
               + (f". {exc.detail}" if exc.detail else ""), file=sys.stderr)
