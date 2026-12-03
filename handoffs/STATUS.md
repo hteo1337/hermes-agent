@@ -1,8 +1,8 @@
 # TH1-2662 STATUS
-- PR 7 blocking review fix is local on 5e01ef7ee7f. Standalone restart ignores installed service artifacts.
-- s6 still refuses. systemd MainPID and the launchd job PID must match the verified owner to refuse.
-- The owner tests cover installed services without ownership and exit 8 with zero stops for s6 and matching service PIDs.
-- Regression against the original code: 1 passed, 3 failed. Requested three-file suite with the fix: 30 passed, 0 failed, 6 skipped on macOS.
-- The sandbox required a temporary runner shim for writable scratch space, a Python outside the live Hermes home, and unavailable process enumeration.
-- Real gateway actions were outside this edit-only check. Residual check-to-kill limitation is documented. The ensure follow-up race is TH1-3142.
-- Next: review the local patch for PR 7. Runtime model: gpt-6.2-sol.
+- PR 7 blocking ownership-probe fix is local on bc4973d520b.
+- Guarded restart exits 8 (owner_changed) before writing a stop marker when launchctl or systemctl ownership is unresolved.
+- An unloaded launchd job and a systemctl diagnostic confirming no systemd manager allow standalone restart. Existing probe callers retain their default behavior.
+- Requested 7-file run on macOS: 84 passed, 6 skipped, 0 failed, 1 setup error (sandbox denied loopback bind). The three restart/lifecycle files had 36 passed and 6 skipped.
+- Expanded 13-file run: 218 passed, 22 skipped, 10 failed, 2 errors. Failures hit process inspection and real-Hermes-home guards; the Windows migration fixture also hit the loopback restriction.
+- Tests used the existing isolated Python runner shim and mocked ownership commands. No live gateway verification ran.
+- Next: include the local patch in PR 7 after review. Runtime model: gpt-6.2-sol.

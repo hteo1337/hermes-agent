@@ -13,6 +13,7 @@ from __future__ import annotations
 import errno
 import os
 import signal
+import subprocess
 import sys
 from pathlib import Path
 from typing import NoReturn
@@ -247,8 +248,14 @@ def restart_expected_owner(args) -> None:
         return
 
     # s6 can report "none"; launchd and systemd must report the verified PID.
-    if (gw._running_under_s6() or _systemd_owner_for_pid(pid)
-            or (gw.is_macos() and gw._launchctl_supervised_pid(gw.get_launchd_label()) == pid)):
+    try:
+        service_owned = (
+            gw._running_under_s6() or _systemd_owner_for_pid(pid, strict=True)
+            or (gw.is_macos() and gw._launchctl_supervised_pid(gw.get_launchd_label(), strict=True) == pid)
+        )
+    except (OSError, subprocess.SubprocessError):
+        _owner_changed()
+    if service_owned:
         _owner_changed()
 
     try:

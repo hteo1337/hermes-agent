@@ -1,5 +1,7 @@
 """A delayed Desktop restart must leave the successor alone."""
+import subprocess
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -80,7 +82,7 @@ def guarded_restart(monkeypatch, tmp_path):
     monkeypatch.setattr(gw, "_refuse_from_inside_gateway", lambda *a: None)
     monkeypatch.setattr(gw, "_running_under_s6", lambda: False)
     monkeypatch.setattr(gw, "_installed_service_kind", lambda: None)
-    monkeypatch.setattr(gw, "_launchctl_supervised_pid", lambda label: 42002)
+    monkeypatch.setattr(gw, "_launchctl_supervised_pid", lambda label, **kwargs: 42002)
     monkeypatch.setattr(main_dashboard, "_pid_unified_cgroup_entries", lambda pid: iter(()))
     monkeypatch.setattr(gateway_lifecycle_guards, "refuse_while_sessions_live", lambda *a: None)
     monkeypatch.setattr(gateway_runtime_replace, "_install_root", lambda: tmp_path)
@@ -189,7 +191,7 @@ def test_guarded_restart_refuses_misreported_service_owner(guarded_restart, monk
     if manager == "s6":
         monkeypatch.setattr(case.gw, "_running_under_s6", lambda: True)
     elif manager == "launchd":
-        monkeypatch.setattr(case.gw, "_launchctl_supervised_pid", lambda label: case.payload["pid"])
+        monkeypatch.setattr(case.gw, "_launchctl_supervised_pid", lambda label, **kwargs: case.payload["pid"])
     else:
         monkeypatch.setattr(main_dashboard, "_pid_unified_cgroup_entries",
                             lambda pid: iter(("/system.slice/hermes-gateway.service",)))
@@ -200,3 +202,64 @@ def test_guarded_restart_refuses_misreported_service_owner(guarded_restart, monk
     assert exited.value.code == 8
     assert capsys.readouterr().out == "owner_changed\n"
     assert not case.calls
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize(("returncode", "stderr", "exit_code"), [
+    (None, "", 8),
+    (5, "Input/output error", 8),
+    (1, "Could not find service \"ai.hermes.gateway\" in domain for user gui: 501", 0),
+])
+def test_guarded_restart_launchd_probe(guarded_restart, monkeypatch, capsys, returncode, stderr, exit_code):
+    from hermes_cli import gateway_launchd
+
+    case = guarded_restart
+    command = ["launchctl", "list", case.gw.get_launchd_label()]
+    monkeypatch.setattr(case.gw, "_launchctl_supervised_pid", gateway_launchd._launchctl_supervised_pid)
+    probe = Mock(
+        side_effect=subprocess.TimeoutExpired(command, 10) if returncode is None else None,
+        return_value=subprocess.CompletedProcess(command, returncode, "", stderr),
+    )
+    monkeypatch.setattr(gateway_launchd.subprocess, "run", probe)
+
+    with pytest.raises(SystemExit) as exited:
+        case.gw._cmd_restart(case.args)
+
+    assert exited.value.code == exit_code
+    assert probe.call_args.args == (command,)
+    if exit_code == 8:
+        assert capsys.readouterr().out == "owner_changed\n"
+        assert not case.calls
+    else:
+        assert case.calls[0]["target_pid"] == case.payload["pid"]
+
+
+@pytest.mark.parametrize(("returncode", "stderr", "exit_code"), [
+    (None, "", 8),
+    (1, "Failed to get properties: Access denied", 8),
+    (1, "System has not been booted with systemd as init system (PID 1). Can't operate.", 0),
+])
+def test_guarded_restart_systemd_probe(guarded_restart, monkeypatch, capsys, returncode, stderr, exit_code):
+    from hermes_cli import main_dashboard
+
+    case = guarded_restart
+    unit = "hermes-gateway.service"
+    command = ["systemctl", "show", unit, "--property=MainPID", "--value"]
+    monkeypatch.setattr(main_dashboard, "_pid_unified_cgroup_entries",
+                        lambda pid: iter((f"/system.slice/{unit}",)))
+    probe = Mock(
+        side_effect=subprocess.TimeoutExpired(command, 10) if returncode is None else None,
+        return_value=subprocess.CompletedProcess(command, returncode, "", stderr),
+    )
+    monkeypatch.setattr(main_dashboard, "_run_probe", probe)
+
+    with pytest.raises(SystemExit) as exited:
+        case.gw._cmd_restart(case.args)
+
+    assert exited.value.code == exit_code
+    probe.assert_called_once_with(command, timeout=10)
+    if exit_code == 8:
+        assert capsys.readouterr().out == "owner_changed\n"
+        assert not case.calls
+    else:
+        assert case.calls[0]["target_pid"] == case.payload["pid"]
