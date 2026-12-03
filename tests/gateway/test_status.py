@@ -715,6 +715,20 @@ class TestTerminatePid:
 
         assert calls == []
 
+    @pytest.mark.platforms("windows")
+    def test_windows_force_rechecks_pid_before_fallback_signal(self, monkeypatch):
+        start_times = iter([456, 457])
+        monkeypatch.setattr(status, "_get_process_start_time", lambda pid: next(start_times))
+
+        def missing_taskkill(*args, **kwargs):
+            raise FileNotFoundError("taskkill")
+
+        monkeypatch.setattr(status.subprocess, "run", missing_taskkill)
+        monkeypatch.setattr(status.os, "kill", lambda *args: pytest.fail("signaled a recycled PID"))
+
+        with pytest.raises(OSError, match="process identity changed"):
+            status.terminate_pid(123, force=True, expected_start_time=456)
+
 
 class TestPidExistsZombieProbe:
     """#115578: the psutil ``status()`` zombie probe is POSIX-only. On Windows it costs ~7 ms per

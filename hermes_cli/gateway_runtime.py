@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from gateway.runtime_contract import RuntimeState
+    from hermes_cli.gateway_runtime_replace import GatewayOwnerIdentity
 
 # Total startup deadline a client waits for a cold daemon. A cold boot imports the whole
 # runtime, seeds the skill library and warms the turn machinery: ~10-20 s on a loaded
@@ -50,6 +51,7 @@ class GatewayDiscovery:
     # (``runtime_exited``), or the unsafe local control node a discovery refused (path, owner uid or
     # mode, and the fix); never raw peer data.
     detail: str | None = None
+    older_owner: GatewayOwnerIdentity | None = None
 
 
 def attachable(result: GatewayDiscovery) -> bool:
@@ -114,7 +116,13 @@ def _endpoint(payload: dict, home: Path, control_home: Path | None = None) -> Ga
     if starting_owner and control_home is None:
         return GatewayDiscovery("starting")
     if (type(protocol) is not int or protocol != 1) and not starting_owner:
-        return GatewayDiscovery("incompatible", reason_code="runtime_protocol")
+        from hermes_cli.gateway_runtime_replace import OLDER_OWNER_DETAIL, REFUSAL_DETAIL, observed_older_owner
+        owner = observed_older_owner(control_home or home, payload)
+        if isinstance(owner, str):
+            return GatewayDiscovery("incompatible", reason_code="runtime_protocol",
+                                    detail=REFUSAL_DETAIL.get(owner, REFUSAL_DETAIL["owner_unverified"]))
+        return GatewayDiscovery("incompatible", reason_code="runtime_protocol",
+                                detail=OLDER_OWNER_DETAIL, older_owner=owner)
     profiles = payload.get("served_profiles")
     if not isinstance(profiles, list):
         return GatewayDiscovery("inaccessible", reason_code="profile_mismatch")
@@ -411,23 +419,24 @@ def run_elsewhere_verdict(home: str | Path) -> GatewayDiscovery | None:
     return GatewayDiscovery("inaccessible", reason_code="profile_runs_elsewhere", detail=elsewhere.message()[:500])
 
 
-def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -> GatewayDiscovery:
-    """Discovery, except that a gateway an older Hermes left on this home is stopped once (like
-    ``hermes gateway stop``) and reported as retiring; a refusal keeps ``incompatible`` + its remedy.
-    A profile a plugin runs elsewhere is refused before discovery, so ``ensure`` neither starts it
-    nor attaches to a host gateway that has not dropped it yet."""
+def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path],
+                             expected_owner: GatewayOwnerIdentity | None) -> GatewayDiscovery:
+    """Discover the owner and retire it at most once if it matches the older-runtime pin."""
     from hermes_cli.gateway_runtime_service import remaining
     if (refused := run_elsewhere_verdict(home)) is not None:
         return refused
     observed = discover_gateway_endpoint(home, timeout=remaining(deadline))
-    if observed.state != "incompatible" or observed.reason_code != "runtime_protocol":
+    if expected_owner is None or observed.state != "incompatible" or observed.reason_code != "runtime_protocol":
         return observed
     if home in replaced:
         return GatewayDiscovery("incompatible", reason_code="runtime_protocol", detail=_REPLACE_FAILED_DETAIL)
+    if observed.older_owner != expected_owner:
+        return GatewayDiscovery("incompatible", reason_code="owner_changed", detail=observed.detail)
     from hermes_cli import gateway_runtime_replace as replace
-    refusal = replace.replace_incompatible_owner(home, deadline=deadline)
+    refusal = replace.replace_incompatible_owner(home, deadline=deadline, expected_owner=expected_owner)
     if refusal == "owner_changed":
-        return discover_gateway_endpoint(home, timeout=remaining(deadline))
+        return GatewayDiscovery("incompatible", reason_code="owner_changed",
+                                detail=replace.REFUSAL_DETAIL["owner_unreachable"])
     replaced.add(home)
     if refusal is not None:
         return GatewayDiscovery("incompatible", reason_code="runtime_protocol",
@@ -436,18 +445,16 @@ def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -
 
 
 def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = None,
-                           idle_exit: bool = False) -> GatewayDiscovery:
+                           idle_exit: bool = False,
+                           expected_owner: GatewayOwnerIdentity | None = None) -> GatewayDiscovery:
     """Ensure once; pending remains pending at deadline.
 
     ``timeout`` None: :data:`DEFAULT_ENSURE_TIMEOUT`, extended while the pending start's owner keeps
     burning CPU (a starved host), never past ``gateway_runtime_progress.MAX_ADAPTIVE_TIMEOUT``. An
     explicit ``timeout`` is a hard deadline (``hermes_cli.gateway_runtime_progress``).
 
-    Never installs anything. The one owner it replaces is a gateway an older Hermes left running on
-    this install's own home (``incompatible``/``runtime_protocol``, the upgrade case): it is stopped
-    the way ``hermes gateway stop`` stops it, once, and the current one started like any absent
-    owner. Another install's or a newer Hermes's gateway stays refused, with the reason in ``detail``
-    (``hermes_cli.gateway_runtime_replace``). A profile a plugin runs elsewhere is never started or
+    An older gateway on this install can be replaced only with the identity returned in a prior
+    discovery. A profile a plugin runs elsewhere is never started or
     attached to (``inaccessible``/``profile_runs_elsewhere``, the profile and plugin in ``detail``).
 
     A successful service command or Popen is not session readiness. After an
@@ -496,7 +503,8 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
             # published its owner a moment later. A winning racer shows up as starting/ready instead.
             status = child.poll() if child is not None else None
             # The home as given too: resolving a link can lead out of the root, past its marker.
-            observed = run_elsewhere_verdict(profile_home) or _observe_replacing_stale(home, deadline, replaced)
+            observed = run_elsewhere_verdict(profile_home) or _observe_replacing_stale(
+                home, deadline, replaced, expected_owner)
             if observed.reason_code == "control_timeout":
                 continue  # the probe used its whole budget; the next one raises unless extended
             if observed.state == "draining" and observed.reason_code in _RETIRING:

@@ -104,3 +104,27 @@ def test_an_invalid_timeout_still_exits_2_and_carries_the_flag(monkeypatch, caps
     assert code == 2 and ran == []
     assert payload == {"state": "inaccessible", "reason_code": "invalid_invocation", "endpoint": None,
                        "start_context": {"windows_service_session": True}}
+
+
+def test_explicit_recover_pins_the_older_runtime_from_discovery(monkeypatch, capsys, tmp_path):
+    from hermes_cli import gateway_runtime as runtime
+    from hermes_cli.gateway_runtime_replace import GatewayOwnerIdentity
+
+    owner = GatewayOwnerIdentity(4321, 5678)
+    older = GatewayDiscovery("incompatible", reason_code="runtime_protocol", older_owner=owner)
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda home, timeout: older)
+    pins = []
+
+    def ensure(home, *, timeout, idle_exit, expected_owner=None):
+        pins.append(expected_owner)
+        return ABSENT
+
+    monkeypatch.setattr(runtime, "ensure_gateway_runtime", ensure)
+    args = SimpleNamespace(start=False, recover=True, timeout="5")
+    with pytest.raises(SystemExit) as exit_:
+        cmd_gateway_attach(args)
+
+    assert exit_.value.code == 5
+    assert json.loads(capsys.readouterr().out)["state"] == "absent"
+    assert pins == [owner]

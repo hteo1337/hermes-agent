@@ -1,8 +1,11 @@
-# TH1-2664 status
-- Round 1 fixes are in the `dispatch/TH1-2664` worktree on `68031271adf` for PR #9. The lead owns the commit and review follow-up.
-- Legacy same-key resets stay whole. Multiplex retirement strips both default aliases from runtime, SQLite, and the mirror, and the current importer fences both.
-- Round 2 retries bounded artifact cleanup on empty cron ticks and persists a cursor per queue so held media cannot starve the backlog. Both regressions reproduced on `dc48cc4abc3`. Manual prune still preserves transcripts on media failure.
-- All four regressions fail on the original HEAD and pass in the fixed related run. The manual failure regression also passes on the pre-feature base.
-- The multiplex probe retired the legacy alias and reclaimed its fence. Both fixed and base cold starts loaded only the Telegram fallback route.
-- Related runs reported 799 and 28 passes, one skip, and five known sandbox failures (four loopback binds and one guarded child kill). All 12 cron and idle-task checks passed in a serial rerun with retries disabled.
-- Verification commands and output are under `.th1-2664-scratch/round1-*`. The design and operating limits are in `DESIGN-TH1-2664.md`.
+# TH1-3142 STATUS
+- Round 1 implemented on `dispatch/TH1-3142` at `4dfb38fec89`. The lead owns the commit and review.
+- Pinned ensure and explicit attach recovery share the stop helper. Linux verifies after opening a pidfd and uses it for both signals. Numeric-PID stops recheck before each signal, including Windows' fallback after a missing taskkill. The residual race is documented in gateway internals.
+- The unpinned older-runtime verdict names `hermes gateway attach --recover` and leaves the owner running. Desktop checks for stale code after either ensure path, pins the guarded restart, and polls with plain ensure.
+- Focused Python passed 11 tests (4 Linux skips). Focused Desktop passed 3 tests. The new Python and Desktop regressions failed on the starting revision. Electron type checking and `git diff --check` passed.
+- The related Python run passed 278 tests, failed 6 and skipped 53 with the existing scratch runner. The same six failures reproduced at `4dfb38fec89`. The unmodified runner could not launch tests because process enumeration was denied.
+- The related Desktop run passed 49 tests, failed 14 and skipped 1 with the same config loader and timeout as the prior sandbox run. The same 14 socket-listen failures reproduced at `4dfb38fec89`. The default config loader was blocked writing to the shared dependency directory.
+- The isolated CLI probes saw zero stops for unpinned and mismatched-pin requests, and one SIGTERM each for matching-pin ensure and `attach --recover`. Both replacement probes stopped at the shimmed service manager without starting a gateway.
+- Logs are under `.th1-3142-scratch/fix1-*.log`. The lead can run native socket and Windows/Linux kernel checks on unrestricted hosts before review and commit.
+- Round 2 keeps the original caller pin for replacement checks and the planned-stop marker. The regression failed on the original code and passed with the fix. The requested three files ran with the isolated scratch runner (119 passed, 24 skipped, 2 failures matching the baseline log). The fix is uncommitted.
+- Round 3 requires exact start-time equality outside macOS and keeps the original caller pin. The three requested files ran with the isolated scratch runner (119 passed, 25 skipped, 2 recorded baseline failures); the new one-tick pidfd regression requires Linux and skipped on macOS. Changes are uncommitted.
