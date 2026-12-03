@@ -14,8 +14,12 @@ Before import-path hardening, use only stdlib and the adjacent stdlib-only start
 
 from __future__ import annotations
 
-# Persisted inline launchers reach bootstrap before their entry module.
-if __import__("sys").flags.isolated and __import__("sys").argv[:1] == ["-c"]:
+import os
+import sys
+
+# Only legacy inline launchers need bootstrap to classify their entry point.
+_launcher_classified = os.environ.pop("_HERMES_LAUNCHER_CLASSIFIED", None)
+if _launcher_classified is None and sys.flags.isolated and sys.argv[:1] == ["-c"]:
     try:
         __import__("hermes_startup_deadline").arm_gateway_entry()
     except ModuleNotFoundError as exc:
@@ -26,10 +30,8 @@ if __import__("sys").flags.isolated and __import__("sys").argv[:1] == ["-c"]:
 import errno
 import importlib.abc
 import importlib.util
-import os
 import selectors
 import socket
-import sys
 import time
 
 _IS_WINDOWS = sys.platform == "win32"

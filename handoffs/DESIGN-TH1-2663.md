@@ -23,10 +23,10 @@ the original entry immediately before replacement, then exit 75 if the absolute 
 A read/parse failure leaves the fallback in force through the fatal exit. An absent key defaults to
 1,200 seconds. Round positive sub-resolution intervals up to one tick. Full config load, progress leases,
 reloads and client retries never renew the budget. A process classified as a non-owner retires its timer
-safely. Persisted inline commands arm or adopt at the first executable statement of
-`hermes_bootstrap`, before launch preparation. Regenerated definitions arm in the launcher.
-The systemd run path checks unit freshness on boot. Launchd restart and install refresh the plist.
-Both paths call one shared, read-only `resolve_startup_hard_timeout` function. Use the existing
+safely. Inline launchers mark classification even for custom payloads. Bootstrap consumes the marker
+before child processes can inherit it and arms legacy inline CLI commands before launch preparation.
+Systemd checks unit freshness on boot. Launchd restart and install refresh the plist. Both use
+the read-only `resolve_startup_hard_timeout` function. Use the existing
 profile resolver (explicit selection, launch home and sticky selection) and config backend. Explicit
 `--config` replaces the selected profile's default config source where supported and retains that
 profile's env scope. Use `hermes_yaml.safe_load` (ruamel, measured 28 ms import on m5) for YAML sources.
@@ -227,10 +227,10 @@ and GIL limits described above. A dependency that replaces or masks SIGALRM can 
 before any Python integrity check runs. Exact pre-deadline inline definitions are stale. The existing managed
 refresh paths regenerate them. The caller's ensure deadline bounds service-manager waits and retries.
 With under two seconds left, ensure leaves the stale job for the next call. A launchd refresh reserves
-one second for bootstrap and reports an error if it cannot confirm restoration after bootout.
-For legacy units, only interpreter startup and the `hermes_bootstrap` import header remain unarmed.
-A stale systemd unit or drop-in can preempt an otherwise in-budget boot. After local commit, publication liveness relies on fresh runtime probes. A
-GIL-held post-commit hang remains outside the startup guarantee.
+one second for restoration. After a bootout timeout, refresh checks registration before attempting
+bootstrap. An unloaded job with unconfirmed restoration surfaces as a service-start error.
+Legacy units arm after interpreter startup and the bootstrap import header. A stale systemd unit or
+drop-in can preempt an in-budget boot. After local commit, fresh runtime probes establish liveness and a GIL-held hang remains outside the startup guarantee.
 On `teo-mbp-m5` (Darwin arm64, Python 3.11.15), a disposable
 `./venv/bin/python -B -I -S -` probe held the lock across delivery. A real alarm
 made pending before the swap and unblocked before READY exited 75. Injected

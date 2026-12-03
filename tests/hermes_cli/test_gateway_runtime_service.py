@@ -635,7 +635,7 @@ def _base_inline_argv(root, python, args, *, home=None):
 
 @pytest.mark.platforms("macos", "linux")
 @pytest.mark.spawns_gateway_lookalike
-@pytest.mark.parametrize("mode", ["legacy", "modern", "inherited", "oneshot"])
+@pytest.mark.parametrize("mode", ["legacy", "modern", "inherited", "oneshot", "custom"])
 def test_inline_bootstrap_arms_before_prepare_launch(tmp_path, mode):
     import signal
     import textwrap
@@ -644,8 +644,16 @@ def test_inline_bootstrap_arms_before_prepare_launch(tmp_path, mode):
 
     root = Path(__file__).resolve().parents[2]
     args = ["gateway", "run"] if mode != "oneshot" else ["--oneshot", "prompt", "gateway", "run"]
-    command = (runtime_command(root, args, python=sys.executable) if mode == "modern"
-               else _base_inline_argv(root, sys.executable, args))
+    if mode == "custom":
+        command = runtime_command(
+            root, args, python=sys.executable,
+            code="import os, time; time.sleep(0.75); "
+                 "assert '_HERMES_LAUNCHER_CLASSIFIED' not in os.environ",
+        )
+    elif mode == "modern":
+        command = runtime_command(root, args, python=sys.executable)
+    else:
+        command = _base_inline_argv(root, sys.executable, args)
     setup = textwrap.dedent("""
         import ctypes
         import os
@@ -671,6 +679,8 @@ def test_inline_bootstrap_arms_before_prepare_launch(tmp_path, mode):
             print("prepare_launch", flush=True)
             if mode == "oneshot":
                 os._exit(1 if gate.startup_active() else 0)
+            if mode == "custom":
+                return None
             ctypes.PyDLL(None).sleep(2)
             os._exit(2)
         venv_sync.prepare_launch = prepare_launch
@@ -686,7 +696,7 @@ def test_inline_bootstrap_arms_before_prepare_launch(tmp_path, mode):
         cwd=tmp_path, env=env, capture_output=True, timeout=4, check=False,
     )
     assert child.stdout == b"prepare_launch\n", child.stderr
-    if mode == "oneshot":
+    if mode in {"oneshot", "custom"}:
         assert child.returncode == 0, child.stderr
     else:
         assert child.returncode == -signal.SIGALRM, child.stderr  # windows-footgun: ok — POSIX test marker
@@ -695,7 +705,9 @@ def test_inline_bootstrap_arms_before_prepare_launch(tmp_path, mode):
 
 
 @pytest.mark.platforms("macos")
-@pytest.mark.parametrize("case", ["unloaded", "loaded", "loaded_disk_current", "foreign", "short_deadline", "unrestored"])
+@pytest.mark.parametrize("case", [
+    "unloaded", "loaded", "loaded_disk_current", "foreign", "short_deadline", "unrestored", "bootout_timeout",
+])
 def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch, case):
     import pwd
     from types import SimpleNamespace
@@ -726,17 +738,23 @@ def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch,
         + "".join(f"\t\t{key} => {value}\n" for key, value in env.items()) + "\t}\n}"
     )
     calls = []
+    loaded = case != "unloaded"
 
     def boundary(args, **kwargs):
+        nonlocal loaded
         assert args[0] == "launchctl"
         if args[1] == "print":
-            loaded = case != "unloaded" and args[2] == target
-            return SimpleNamespace(returncode=0 if loaded else 113, stdout=output if loaded else "")
+            registered = loaded and args[2] == target
+            return SimpleNamespace(returncode=0 if registered else 113, stdout=output if registered else "")
         calls.append(tuple(args[1:]))
         if case == "short_deadline":
             time.sleep(min(1.5, kwargs["timeout"]))
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
-        if case == "unrestored" and args[1] == "bootstrap":
+        if case == "bootout_timeout" and args[1] == "bootout":
+            loaded = False
+            time.sleep(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        if case in {"unrestored", "bootout_timeout"} and args[1] == "bootstrap":
             time.sleep(kwargs["timeout"])
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
         return SimpleNamespace(returncode=0)
@@ -754,15 +772,15 @@ def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch,
     monkeypatch.setattr(gw, "_prepare_service_launcher", lambda: None)
     monkeypatch.setattr(gw, "generate_launchd_plist", lambda: plistlib.dumps(current).decode())
     monkeypatch.setattr(gw.gateway_service_owner, "refuse_temp_home_service_write", lambda *_: False)
-    if case != "unrestored":
+    if case not in {"unrestored", "bootout_timeout"}:
         monkeypatch.setattr(gw, "_retry_launchctl_bootstrap_until_registered", verify_bootstrap)
     monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
-    if case in {"short_deadline", "unrestored"}:
+    if case in {"short_deadline", "unrestored", "bootout_timeout"}:
         from hermes_cli import gateway_runtime as runtime
 
         monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *_args, **_kw: runtime.GatewayDiscovery("absent"))
         monkeypatch.setattr(runtime, "_update_fenced", lambda *_: False)
-        timeout = 1 if case == "short_deadline" else 2.25
+        timeout = 1 if case == "short_deadline" else 2.2
         start = time.monotonic()
         result = runtime.ensure_gateway_runtime(home, timeout=timeout)
         assert time.monotonic() - start < timeout + 0.25
@@ -771,7 +789,8 @@ def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch,
             assert not calls and plist.read_bytes() == original
         else:
             assert result.reason_code == "service_start_failed"
-            assert "restored after bootout" in result.detail
+            detail = "unloaded, restoration unconfirmed" if case == "bootout_timeout" else "restored after bootout"
+            assert detail in result.detail
             assert [call[0] for call in calls] == ["bootout", "bootstrap"]
         return
     deadline = time.monotonic() + 10

@@ -26,6 +26,7 @@ from pm.environments import owning_home_root, payload_command_dir, store_root
 # ``sys`` attribute a launcher sets before ``import hermes_bootstrap``: pin HERMES_HOME to the
 # install's default root once the launch-time repair ran (``hermes_bootstrap._pin_launcher_home``).
 PIN_DEFAULT_HOME_FLAG = "_hermes_pin_default_home"
+LAUNCHER_CLASSIFIED_SOURCE = "os.environ['_HERMES_LAUNCHER_CLASSIFIED'] = '1'; "
 
 
 def _inline_string_literal(value: str) -> str:
@@ -96,6 +97,7 @@ def runtime_command(repo_root: Path, args=(), *, module: str = "hermes_cli.main"
         + (startup_deadline_source(_inline_string_literal(module), allow_missing=True)
            if not _legacy_inline and code is None and module in {"hermes_cli.main", "gateway.run", "cli"} else "")
         + pin
+        + ("" if _legacy_inline else LAUNCHER_CLASSIFIED_SOURCE)
         + "import hermes_bootstrap; "
         + settle
         + entry
@@ -552,6 +554,7 @@ def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> s
         f"    print_runtime_command(Path({root!r}), sys.argv[2:])\n"
         "    sys.exit(0)\n"
         f"sys.{PIN_DEFAULT_HOME_FLAG} = True\n"
+        + LAUNCHER_CLASSIFIED_SOURCE.rstrip() + "\n"
         "try:\n"
         "    import hermes_bootstrap\n"
         "except Exception:\n"

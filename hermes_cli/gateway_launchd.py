@@ -627,15 +627,26 @@ def _bootout_drain_and_rebootstrap(
     target = f"{domain}/{label}"
     require_refresh_runway(deadline)
     restore_deadline = None if deadline is None else deadline - 1
+    bootout_timed_out = False
     try:
         subprocess.run(["launchctl", "bootout", target], check=False,
                        timeout=service_wait_timeout(restore_deadline, 90), **_gw()._CAPTURE_TEXT)
     except subprocess.TimeoutExpired as exc:
         if deadline is None:
             raise
-        raise RuntimeStartError(
-            "service_start_failed", detail=f"Bootout timed out for {target}. Job registration is uncertain."
-        ) from exc
+        try:
+            loaded, _ = _gw()._launchd_print_service_pid(
+                domain, label, timeout=service_wait_timeout(deadline, 5),
+            )
+        except (TimeoutError, subprocess.TimeoutExpired, OSError) as query_error:
+            raise RuntimeStartError(
+                "service_start_failed", detail=f"Bootout timed out for {target}. Job registration is uncertain."
+            ) from query_error
+        if loaded:
+            raise RuntimeStartError(
+                "service_start_failed", detail=f"Bootout timed out for {target}. The job was still registered when checked."
+            ) from exc
+        bootout_timed_out = True
     drain_budget = budget if restore_deadline is None else min(budget, max(0, restore_deadline - time.monotonic()))
     if old_pid is not None and not _gw()._wait_for_pid_exit(old_pid, drain_budget):
         _gw()._append_launchd_reload_log(
@@ -645,18 +656,18 @@ def _bootout_drain_and_rebootstrap(
     if deadline is None:
         return _gw()._retry_launchctl_bootstrap_until_registered(
             domain, plist_path, label, deadline=time.monotonic() + budget)
+    failure_detail = (
+        f"{target} unloaded, restoration unconfirmed after bootout timeout."
+        if bootout_timed_out else f"Could not confirm {target} was restored after bootout."
+    )
     try:
         restored = _gw()._retry_launchctl_bootstrap_until_registered(
             domain, plist_path, label, deadline=min(deadline, time.monotonic() + budget), bounded=True
         )
     except OSError as exc:
-        raise RuntimeStartError(
-            "service_start_failed", detail=f"Could not restore {target} after bootout."
-        ) from exc
+        raise RuntimeStartError("service_start_failed", detail=failure_detail) from exc
     if not restored:
-        raise RuntimeStartError(
-            "service_start_failed", detail=f"Could not confirm {target} was restored after bootout."
-        )
+        raise RuntimeStartError("service_start_failed", detail=failure_detail)
     return True
 
 
