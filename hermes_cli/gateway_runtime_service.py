@@ -1,12 +1,12 @@
-"""Non-installing service-manager operations for an explicit canonical profile.
+"""Service-manager operations for an explicit canonical profile.
 
-The legacy start helpers refresh units, regenerate plists, or fall back to
-unmanaged processes. Client startup must not call those helpers.
+Client startup can refresh a verified pre-deadline definition in place.
+It never installs a missing service or falls back from an unverified one.
 """
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import io
 import os
@@ -70,6 +70,9 @@ class ExistingService:
     backend: str
     start_argv: tuple[str, ...]
     running: bool = False
+    stale_definition: Path | None = None
+    home: Path | None = None
+    system: bool = False
 
 
 def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | None = "utf-8"):
@@ -108,7 +111,9 @@ def _exists(path: Path) -> bool:
 def _systemd(home: Path, deadline: float) -> ExistingService | None:
     from hermes_cli import gateway as gw
     from hermes_cli.service_manager import _s6_running
-    from hermes_cli.gateway_runtime_service_identity import ForeignRoot, SYSTEMD_IDENTITY_PROPERTIES, verify_systemd
+    from hermes_cli.gateway_runtime_service_identity import (
+        ForeignRoot, SYSTEMD_IDENTITY_PROPERTIES, verify_systemd, verify_systemd_inline_unit,
+    )
     if _s6_running():
         raise RuntimeStartError("external_supervisor")
     suffix = service_suffix(home)
@@ -126,7 +131,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
     for system in (False, True):
         command = gw._systemctl_cmd(system)
         result = _run([*command, "show", unit, "--no-pager", "--all",
-                       "--property=LoadState,ActiveState,SubState,UnitFileState," + ",".join(SYSTEMD_IDENTITY_PROPERTIES)], deadline)
+                       "--property=LoadState,ActiveState,SubState,UnitFileState,FragmentPath," + ",".join(SYSTEMD_IDENTITY_PROPERTIES)], deadline)
         props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
         if not _exists(paths[int(system)]) and (result.returncode or props.get("LoadState") == "not-found"):
             # Nothing installed in this scope: an unreachable or empty manager there has no
@@ -148,7 +153,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
             raise RuntimeStartError("service_identity_unverified", detail=_child_failure(
                 [*command, "show-environment"], environment.returncode, environment.stderr or environment.stdout))
         try:
-            verify_systemd(props, environment.stdout, home, system=system)
+            stale = verify_systemd(props, environment.stdout, home, system=system)
         except ForeignRoot:
             # A unit named like ours but pinned to another HOME root belongs to a
             # different install (a sandbox HOME beside a real one); it neither serves
@@ -159,8 +164,13 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
             if reason in {"profile_mismatch", "service_account_mismatch"}:
                 raise RuntimeStartError(reason) from None
             raise RuntimeStartError("service_identity_unverified", detail=_unverified_detail(exc)) from None
+        definition = paths[int(system)]
+        if stale:
+            if props.get("FragmentPath") != str(definition) or not definition.is_file() or definition.is_symlink():
+                raise RuntimeStartError("service_identity_unverified", detail="Legacy unit is outside the managed path")
+            _verify_binding(verify_systemd_inline_unit, definition, home)
         found.append(ExistingService("systemd", tuple([*command, "--no-ask-password", "start", unit]),
-                                     state != "inactive"))
+                                     state != "inactive", definition if stale else None, home, system))
     if len(found) > 1:
         raise RuntimeStartError("service_scope_conflict", "conflict")
     return found[0] if found else None
@@ -226,13 +236,21 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
     if len(found) > 1:
         raise RuntimeStartError("service_scope_conflict", "conflict")
     if found:
-        _verify_binding(verify_launchd_loaded, loaded[0], home, uid=os.getuid(), username=account.pw_name)  # windows-footgun: ok — native launchd only
-        return found[0]
-    if installed:
+        stale = _verify_binding(verify_launchd_loaded, loaded[0], home, uid=os.getuid(), username=account.pw_name)  # windows-footgun: ok — native launchd only
+        if not stale:
+            return found[0]
+        if not installed or plist.is_symlink():
+            raise RuntimeStartError("service_identity_unverified", detail="Legacy job has no managed plist")
         definition = _verify_binding(plistlib.loads, read_definition(plist))
         _verify_binding(verify_launchd_plist, definition, label, home)
-        # Load ONLY the existing file, never bootout/rewrite or kickstart -k.
-        return ExistingService("launchd", ("launchctl", "bootstrap", domains[0], str(plist)))
+        return replace(found[0], stale_definition=plist, home=home)
+    if installed:
+        definition = _verify_binding(plistlib.loads, read_definition(plist))
+        stale = _verify_binding(verify_launchd_plist, definition, label, home)
+        if stale and plist.is_symlink():
+            raise RuntimeStartError("service_identity_unverified", detail="Legacy plist is a symlink")
+        return ExistingService("launchd", ("launchctl", "bootstrap", domains[0], str(plist)),
+                               stale_definition=plist if stale else None, home=home)
     return None
 
 
@@ -312,9 +330,43 @@ def discover_existing_gateway_service(home: Path, *, deadline: float) -> Existin
         raise RuntimeStartError("service_manager_unavailable") from exc
 
 
+def _refresh_legacy_service(service: ExistingService) -> bool:
+    """Use the installed-service drift path. Return whether it already started the job."""
+    from hermes_cli import gateway as gw
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+
+    token = set_hermes_home_override(service.home)
+    try:
+        if service.backend == "launchd":
+            if gw.get_launchd_plist_path() == service.stale_definition:
+                if service.start_argv[1] == "bootstrap":
+                    from hermes_cli.gateway_launchd import refresh_unloaded_launchd_plist
+
+                    if refresh_unloaded_launchd_plist():
+                        return False
+                else:
+                    domain, _ = service.start_argv[-1].rsplit("/", 1)
+                    if gw.refresh_launchd_plist_if_needed(stale_loaded_domain=domain):
+                        return True
+        elif gw.get_systemd_unit_path(system=service.system) == service.stale_definition:
+            if gw.refresh_systemd_unit_if_needed(system=service.system, stale_loaded=True):
+                return False
+    finally:
+        reset_hermes_home_override(token)
+    raise RuntimeStartError("service_start_failed", detail="Could not refresh the legacy service definition")
+
+
 def start_existing_gateway_service(service: ExistingService, *, deadline: float) -> None:
     """Request start once; only live control readiness can establish success."""
-    if service.running:
+    if service.stale_definition is not None:
+        try:
+            if _refresh_legacy_service(service):
+                return
+        except subprocess.TimeoutExpired:
+            raise TimeoutError from None
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise RuntimeStartError("service_start_failed") from exc
+    elif service.running:
         return
     if service.backend == "s6":
         from hermes_cli.service_manager import S6ServiceManager
@@ -326,7 +378,10 @@ def start_existing_gateway_service(service: ExistingService, *, deadline: float)
             raise RuntimeStartError("service_start_failed") from exc
         return
     try:
-        result = _run(service.start_argv, deadline, encoding=None)
+        argv = service.start_argv
+        if service.stale_definition is not None and service.running:
+            argv = (*argv[:-2], "restart", argv[-1])
+        result = _run(argv, deadline, encoding=None)
     except subprocess.TimeoutExpired:
         raise TimeoutError from None
     except OSError as exc:

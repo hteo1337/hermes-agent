@@ -3163,6 +3163,9 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
     path_entries.extend(_build_wsl_interop_paths(path_entries))
     path_entries.extend(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"])
     sane_path = ":".join(path_entries)
+    from math import ceil
+
+    start_timeout = ceil(max(startup_ceiling, DEFAULT_SECONDS) + 60)
     start = installation_command(project_root, [*shlex.split(profile_arg), "gateway", "run"],
                             python=python_path, home=hermes_home)
     cleanup = installation_command(project_root, module="gateway.cgroup_cleanup",
@@ -3179,7 +3182,7 @@ Wants=network-online.target
 
 [Service]
 Type={systemd_type}
-TimeoutStartSec={startup_ceiling + 60:g}s
+TimeoutStartSec={start_timeout}s
 {systemd_watchdog_directives}{identity_lines}ExecStart={_systemd_command(start)}
 WorkingDirectory={working_dir}
 {env_lines}Environment="PATH={sane_path}"
@@ -3232,11 +3235,12 @@ def _normalize_launchd_plist_for_comparison(text: str) -> str:
     return normalize_plist_path_for_comparison(text)
 
 
-def systemd_unit_is_current(system: bool = False) -> bool:
+def systemd_unit_is_current(system: bool = False, *, adopt_home: bool = True) -> bool:
     # HERMES_HOME sync chokepoint for every compare/regenerate path: under `sudo … --system` it is often
     # stripped to /root/.hermes, so refresh would rewrite a correct unit and status warn forever.
     # Idempotent; the os.environ mutation persists for later runtime reads (restart's PID/drain).
-    _sync_hermes_home_from_systemd_unit(system=system)
+    if adopt_home:
+        _sync_hermes_home_from_systemd_unit(system=system)
 
     unit_path = get_systemd_unit_path(system=system)
     if not unit_path.exists():
@@ -3264,7 +3268,7 @@ def _retire_hermes_replace_dropin(system: bool = False) -> bool:
     return True
 
 
-def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
+def refresh_systemd_unit_if_needed(system: bool = False, *, stale_loaded: bool = False) -> bool:
     """Rewrite the installed systemd unit when the generated definition has changed."""
     unit_path = get_systemd_unit_path(system=system)
     if not unit_path.exists():
@@ -3276,14 +3280,17 @@ def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
     if not unit_belongs_to_caller(unit_path, system, "rewrite"):
         return False
     # systemd_unit_is_current is the HERMES_HOME-sync chokepoint; its env mutation persists for the regenerate below.
-    current = systemd_unit_is_current(system=system)
+    current = (systemd_unit_is_current(system=system, adopt_home=False) if stale_loaded
+               else systemd_unit_is_current(system=system))
     if _retire_hermes_replace_dropin(system=system):
         _run_systemctl(["daemon-reload"], system=system, check=True, timeout=30)
         print(f"↻ Removed the stale Hermes --replace drop-in from the gateway {_service_scope_label(system)} service")
         if current:
             return True
     elif current:
-        return False
+        if stale_loaded:
+            _run_systemctl(["daemon-reload"], system=system, check=True, timeout=30)
+        return stale_loaded
 
     expected_user = _read_systemd_user_from_unit(unit_path) if system else None
     new_unit = generate_systemd_unit(system=system, run_as_user=expected_user)
@@ -4839,7 +4846,7 @@ def _maybe_redirect_run_to_s6_supervision(args) -> bool:
     HERMES_GATEWAY_NO_SUPERVISE=1 opts out (CI smoke, debugging)."""
     from hermes_cli.gateway_startup_deadline import s6_redirect
 
-    redirect = s6_redirect()
+    redirect = s6_redirect(get_hermes_home())
     if redirect is False:
         return False
     if redirect is None:

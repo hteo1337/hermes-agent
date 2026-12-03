@@ -138,3 +138,60 @@ def test_control_ticket_mint_waits_for_ready(tmp_path):
         server._session_ticket(request, "uid:fixture")
     descriptor["state"] = "ready"
     assert server._session_ticket(request, "uid:fixture")["instance_id"] == "owner"
+
+
+@pytest.mark.parametrize("flags", [
+    ["--oneshot", "prompt"], ["--oneshot=prompt"], ["--one", "prompt"],
+    ["-z", "prompt"], ["-zprompt"], ["-Vzprompt"],
+])
+def test_oneshot_flags_are_not_gateway_owners(flags):
+    from hermes_startup_deadline import gateway_entry
+
+    assert gateway_entry([*flags, "gateway", "run"]) is None
+
+
+@pytest.mark.parametrize("already_armed", [False, True])
+def test_oneshot_dispatch_survives_startup_ceiling(already_armed):
+    code = textwrap.dedent("""
+        import ctypes
+        import os
+        from pathlib import Path
+        import sys
+
+        os.environ["HOME"] = str(Path(os.environ["HERMES_HOME"]).parent)
+        oneshot_argv = ["hermes", "--oneshot", "prompt", "gateway", "run"]
+        sys.argv = ["hermes"] if FORCE_ARM else oneshot_argv
+        import hermes_startup_deadline as gate
+        from hermes_cli import main
+        from hermes_cli import boot_bootstrap, config, venv_sync
+
+        assert not gate.startup_active()
+        main._sweep_stale_bytecode_if_checkout_changed = lambda: None
+        main._recover_update_debts_on_startup = lambda: None
+        boot_bootstrap.maybe_run_boot_bootstrap = lambda *_: None
+        venv_sync.check_runtime = lambda *_: None
+        config.get_container_exec_info = lambda: None
+        main._prepare_agent_startup = lambda _: None
+
+        def oneshot(args):
+            assert args.oneshot == "prompt"
+            ctypes.PyDLL(None).sleep(2)
+            assert not gate.startup_active()
+            raise SystemExit(23)
+
+        main._run_oneshot_from_args = oneshot
+        if FORCE_ARM:
+            sys.argv = oneshot_argv
+            parse = main._parse_cli_args
+
+            def parse_with_armed_timer(*args):
+                parsed = parse(*args)
+                gate.arm()
+                gate.replace(1.5)
+                return parsed
+
+            main._parse_cli_args = parse_with_armed_timer
+        main.main()
+    """).replace("FORCE_ARM", repr(already_armed))
+    child = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, timeout=20, check=False)
+    assert child.returncode == 23, child.stderr.decode()

@@ -35,9 +35,16 @@ def gateway_entry(argv, module="hermes_cli.main"):
         return "run" if "--gateway" in args else None
     if module != "hermes_cli.main":
         return None
+    # argparse accepts unique long-option prefixes and attached short values.
+    if any(
+        (arg.startswith("-") and arg[1:].lstrip("Vw").startswith("z"))
+        or (arg.startswith("--o") and "--oneshot".startswith(arg.partition("=")[0]))
+        for arg in args
+    ):
+        return None
     # Match the CLI's pre-parser without importing argparse or resolving paths.
     value_flags = {
-        "-p", "--profile", "-z", "--oneshot", "-m", "--model", "--provider",
+        "-p", "--profile", "-m", "--model", "--provider",
         "--reasoning", "-t", "--toolsets", "-r", "--resume", "-s", "--skills",
         "--usage-file", "--in", "--cpu-profile", "-c", "--continue",
     }

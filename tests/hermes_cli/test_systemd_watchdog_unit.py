@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from gateway.config import GatewayConfig
 from hermes_cli import gateway as gateway_cli
 
@@ -60,9 +62,10 @@ def test_system_unit_reads_watchdog_from_target_home(tmp_path, monkeypatch):
 
 
 
-def test_start_timeout_uses_profile_ceiling_for_notify_and_simple(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("ceiling", "expected"), [(17, 1260), (1500, 1560)])
+def test_start_timeout_covers_provisional_and_configured_bounds(tmp_path, monkeypatch, ceiling, expected):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / ".env").write_text("TEST_GATEWAY_CEILING=17\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(f"TEST_GATEWAY_CEILING={ceiling}\n", encoding="utf-8")
     (tmp_path / "config.yaml").write_text(
         "gateway:\n  startup_hard_timeout_seconds: '${TEST_GATEWAY_CEILING}'\n",
         encoding="utf-8",
@@ -70,4 +73,4 @@ def test_start_timeout_uses_profile_ceiling_for_notify_and_simple(tmp_path, monk
     for watchdog_seconds, unit_type in ((0, "simple"), (120, "notify")):
         monkeypatch.setattr(gateway_cli, "_systemd_watchdog_seconds", lambda _: watchdog_seconds)
         unit = gateway_cli.generate_systemd_unit()
-        assert f"Type={unit_type}\nTimeoutStartSec=77s\n" in unit
+        assert f"Type={unit_type}\nTimeoutStartSec={expected}s\n" in unit

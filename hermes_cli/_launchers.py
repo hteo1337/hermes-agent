@@ -66,12 +66,13 @@ def startup_deadline_source(module, *, conditional=False, allow_missing=False):
 
 def runtime_command(repo_root: Path, args=(), *, module: str = "hermes_cli.main",
                     code: str | None = None, python: str | Path | None = None,
-                    home: str | Path | None = None) -> list[str]:
+                    home: str | Path | None = None, _legacy_inline: bool = False) -> list[str]:
     """An installation-bound command, safe to persist across dependency GC.
 
     Store Python owns the ABI; bootstrap selects and leases dependencies at
     child start. Nix and developer interpreters retain their external owner.
     No selected generation or ambient PYTHONPATH is captured in the command.
+    _legacy_inline renders the pre-deadline format for service identity checks.
     """
     root = Path(repo_root).resolve()
     python = python or resolve_store_python(root) or Path(sys.executable)
@@ -93,7 +94,7 @@ def runtime_command(repo_root: Path, args=(), *, module: str = "hermes_cli.main"
         "os.environ.pop('VIRTUAL_ENV', None); "
         f"sys.path.insert(0, {_inline_string_literal(str(root))}); "
         + (startup_deadline_source(_inline_string_literal(module), allow_missing=True)
-           if code is None and module in {"hermes_cli.main", "gateway.run", "cli"} else "")
+           if not _legacy_inline and code is None and module in {"hermes_cli.main", "gateway.run", "cli"} else "")
         + pin
         + "import hermes_bootstrap; "
         + settle

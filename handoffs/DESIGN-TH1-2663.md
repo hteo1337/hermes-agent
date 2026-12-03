@@ -131,11 +131,12 @@ Audit ordinary child exec for default SIGALRM and no timer.
 | `python -m gateway.run` / direct `gateway.run.main` → `asyncio.run` (`gateway/run.py:5069`) | Script/module `__main__` guard before bootstrap, followed by configuration before the heavy imports, plus idempotent backstop at the start of `main`. Resolve profile or explicit `--config` in the minimal read before heavy imports. Library imports leave the gate alone. |
 | Legacy `python cli.py --gateway` / `cli.main(gateway=True)` → `_run_legacy_gateway` → `asyncio.run` (`cli.py:1619`) | Arm in the legacy entry before importing `gateway.run` and before the soft watchdog. Use an early script-only check before heavy CLI imports for the advertised invocation, then apply the shared profile override under the provisional alarm. Retain the command because `cli_info_lines.py` advertises it and `gateway/run.py` documents it. Desktop's `update --gateway` flag is for update IPC. |
 | `gateway.run.start_gateway` → `gateway.run_bootstrap.start_gateway` | These are coroutine lifecycle functions, covered by their process callers above. Embedded/test callers explicitly opt in at their own process entry. The remaining `asyncio.run` matches drive other coroutines, including gateway chat/connection clients. |
-### s6 redirect and notify-mode publication
+### Early dispatch, s6 redirect and notify-mode publication
 
-- Classify s6 once for bare `gateway` and `gateway run` under the provisional alarm. Use the shared
-  s6 PID 1 predicate, parsed `--no-supervise`, and the scoped dotenv resolver for
-  `HERMES_GATEWAY_NO_SUPERVISE` and `HERMES_S6_SUPERVISED_CHILD`. Freeze the result through dispatch.
+- The CLI checks the one-shot spellings before arming. Fast version and PM, Termux TUI/chat/one-shot/version, fast serve and chat, NixOS container forwarding, and parsed version, one-shot, default chat and other non-owner commands retire any armed timer before handing over. Argparse help and errors exit, and interrupted-update recovery re-execs the original command with its existing deadline.
+- Classify bare `gateway` and `gateway run` under the provisional alarm using the shared s6 PID 1 predicate,
+  parsed `--no-supervise` and the selected profile's dotenv. Freeze the result for that resolved home.
+  A home change invalidates that decision. An unpinned container CMD keeps the root slot when both homes opt into supervision. If they disagree, the sticky profile decides.
   A redirect retires the timer via SIG_IGN then disarm before dispatch and skips the soft watchdog.
   The CMD execs the heartbeat or runs it in process. Dispatch failures retain the service error path.
   The supervised child owns its own timers. A stall classifying the redirect is bounded by the
@@ -147,12 +148,9 @@ Audit ordinary child exec for default SIGALRM and no timer.
   retries even if systemd already marked it active. Local admission and watchdog feeding still wait for the local
   commit.
 - Generate finite `TimeoutStartSec=ceil(max(1200, configured_ceiling) + 60)s` for notify units in both scopes
-  (Linux/WSL), with the fallback included and representability checked. Remove boot-time `EXTEND_TIMEOUT_USEC`
-  renewal. Preserve simple-unit, runtime watchdog, stop deadline and fatal-config policies. Deploy by regenerating
-  the installed unit and running `systemctl --user daemon-reload` or `systemctl daemon-reload` in its scope before
-  restart. Verify effective `TimeoutStartUSec` via `systemctl --user show -p TimeoutStartUSec <unit>` and the
-  system-scope equivalent, including drop-ins. Record manager-observed activation and retry on WSL at rollout. The PR gate
-  requires a Linux unit test of generated notify and simple units. The owner bounds notify independently.
+  (Linux/WSL) and apply the same bound to simple units. The owner alarm is the primary bound and systemd's timeout
+  is defence in depth. Regenerate, daemon-reload in the owning scope and restart. At WSL rollout, check effective
+  `TimeoutStartUSec` in both scopes including drop-ins, and observe activation and retry.
 - In `hermes_cli/stderr_timestamp.py::main`, pump both streams on daemon threads. Keep signal forwarders installed
   through the main thread's `proc.wait()`. Drain both pumps against one bounded monotonic deadline using
   `_STDOUT_DRAIN_TIMEOUT_S` and return the mapped owner status. Let the pumps own their pipes so synchronous close
@@ -227,8 +225,10 @@ to size it. Persistent failures can exhaust restart budgets. Pre-arm hangs, unin
 and supervisor outages remain outside the guarantee. Interpreter startup before the launcher first runs is outside enforcement. The provisional 1,200-second interval can outlast a shorter configured ceiling through timer replacement.
 Suspend and clock steps rely on kernel semantics above, with optional disposable-VM verification. The swap-to-READY has the CPython dispatch
 and GIL limits described above. A dependency that replaces or masks SIGALRM can defeat the hard gate
-before any Python integrity check runs. A stale systemd unit or a drop-in can preempt an otherwise
-in-budget boot. After local commit, publication liveness relies on fresh runtime probes where enabled. A
+before any Python integrity check runs. Exact pre-deadline inline definitions are stale. The existing managed
+refresh paths regenerate them, boot out and bootstrap the managed launchd label, or reload systemd before restart. Until first regeneration the stale definition still runs
+without the first-statement arm. The later hook still arms as a backstop. A stale systemd unit or drop-in can
+preempt an otherwise in-budget boot. After local commit, publication liveness relies on fresh runtime probes. A
 GIL-held post-commit hang remains outside the startup guarantee.
 
 On `teo-mbp-m5` (Darwin arm64, Python 3.11.15), a disposable

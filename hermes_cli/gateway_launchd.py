@@ -651,14 +651,15 @@ def refresh_unloaded_launchd_plist() -> bool:
     return True
 
 
-def refresh_launchd_plist_if_needed() -> bool:
+def refresh_launchd_plist_if_needed(*, stale_loaded_domain: str | None = None) -> bool:
     """Rewrite the installed plist when the generated one differs, then bootout/bootstrap so launchd
     re-reads it immediately."""
-    if not _rewrite_stale_launchd_plist():
+    rewritten = _rewrite_stale_launchd_plist()
+    if not rewritten and (stale_loaded_domain is None or not _gw().launchd_plist_is_current()):
         return False
     plist_path = _gw().get_launchd_plist_path()
     label = _gw().get_launchd_label()
-    domain = _gw()._launchd_domain()
+    domain = stale_loaded_domain or _gw()._launchd_domain()
     target = f"{domain}/{label}"
 
     # Inside the gateway's launchd process tree (agent self-update) a direct bootout kills THIS CLI

@@ -10,7 +10,7 @@ import hermes_startup_deadline as deadline
 
 _KEY = "startup_hard_timeout_seconds"
 _ENV_REF = re.compile(r"\$\{\s*(?:env:\s*)?([A-Za-z_][A-Za-z_0-9]*)\s*\}")
-_s6_redirect = None
+_s6_redirect = None  # (resolved home, decision)
 
 
 def startup_environment(home):
@@ -98,16 +98,20 @@ def classify_s6(argv, home, *, env=None):
     from hermes_cli.service_manager import _s6_running
 
     global _s6_redirect
-    if _s6_redirect is None:
+    home = home.resolve()
+    if _s6_redirect is None or _s6_redirect[0] != home:
         env = startup_environment(home) if env is None else env
-        _s6_redirect = (
+        redirect = (
             not env.get("HERMES_S6_SUPERVISED_CHILD")
             and env.get("HERMES_GATEWAY_NO_SUPERVISE", "").lower() not in ("1", "true", "yes")
             and not gateway_run_no_supervise(argv)
             and _s6_running()
         )
-    return _s6_redirect
+        _s6_redirect = (home, redirect)
+    return _s6_redirect[1]
 
 
-def s6_redirect() -> bool | None:
-    return _s6_redirect
+def s6_redirect(home: Path) -> bool | None:
+    if _s6_redirect is not None and _s6_redirect[0] == home.resolve():
+        return _s6_redirect[1]
+    return None

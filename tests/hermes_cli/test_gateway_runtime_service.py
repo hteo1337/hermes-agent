@@ -1,6 +1,7 @@
 """Installed identity proofs at inert native supervisor executable boundaries."""
 import json
 import os
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -610,3 +611,176 @@ def test_task_discovery_reads_localized_schtasks_output(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "_run", run)
     found = service.discover_existing_gateway_service(home, deadline=time.monotonic() + 5)
     assert found is not None and found.start_argv == ("schtasks.exe", "/Run", "/TN", name)
+
+
+def _base_inline_argv(root, python, args, *, home=None):
+    """The persisted inline command emitted by 5a21c09f8d3."""
+    pin = "sys._hermes_pin_default_home = True; "
+    settle = (
+        "os.environ.get('HERMES_HOME') or os.environ.__setitem__('HERMES_HOME', "
+        "str(__import__('hermes_constants').get_default_hermes_root())); "
+    )
+    if home is not None:
+        pin, settle = f"os.environ['HERMES_HOME'] = os.environ.get('HERMES_HOME') or {str(home)!r}; ", ""
+    payload = (
+        "import os, sys, runpy; "
+        "os.environ.pop('PYTHONHOME', None); os.environ.pop('PYTHONPATH', None); "
+        "os.environ.pop('VIRTUAL_ENV', None); "
+        f"sys.path.insert(0, {str(root.resolve())!r}); "
+        + pin + "import hermes_bootstrap; " + settle
+        + "runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)"
+    )
+    return [python, "-I", "-c", payload, *args]
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("case", ["unloaded", "loaded", "loaded_disk_current", "foreign"])
+def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch, case):
+    import pwd
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway as gw, gateway_runtime_service as service
+    from hermes_cli._launchers import runtime_command
+    from hermes_cli.gateway_runtime_service_identity import verify_launchd_plist
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(pwd, "getpwuid", lambda _: SimpleNamespace(pw_dir=str(tmp_path), pw_name="owner"))
+    label = "ai.hermes.gateway-" + service.service_suffix(home)
+    plist = tmp_path / "Library/LaunchAgents" / f"{label}.plist"
+    plist.parent.mkdir(parents=True)
+    env = dict(HERMES_HOME=str(home), HERMES_SUPERVISED_CHILD="1")
+    argv = _base_inline_argv(gw.PROJECT_ROOT, sys.executable, ["gateway", "run"])
+    if case == "foreign":
+        argv[3] += "; print('foreign')"
+    stale = dict(Label=label, ProgramArguments=argv, EnvironmentVariables=env)
+    current = dict(stale, ProgramArguments=runtime_command(gw.PROJECT_ROOT, ["gateway", "run"], python=sys.executable))
+    plist.write_bytes(plistlib.dumps(current if case == "loaded_disk_current" else stale))
+    original = plist.read_bytes()
+    target = f"gui/{os.getuid()}/{label}"
+    output = (
+        target + " = {\n\tstate = running\n\tprogram = " + argv[0] + "\n\targuments = {\n"
+        + "\n".join("\t\t" + arg for arg in argv) + "\n\t}\n\tenvironment = {\n"
+        + "".join(f"\t\t{key} => {value}\n" for key, value in env.items()) + "\t}\n}"
+    )
+    calls = []
+
+    def boundary(args, **_kwargs):
+        assert args[0] == "launchctl"
+        if args[1] == "print":
+            loaded = case in {"loaded", "loaded_disk_current"} and args[2] == target
+            return SimpleNamespace(returncode=0 if loaded else 113, stdout=output if loaded else "")
+        calls.append(tuple(args[1:]))
+        return SimpleNamespace(returncode=0)
+
+    def verify_bootstrap(domain, path, name, **_kwargs):
+        assert (domain, path, name) == (target.rsplit("/", 1)[0], plist, label)
+        assert not verify_launchd_plist(plistlib.loads(path.read_bytes()), label, home)
+        calls.append(("bootstrap", domain, str(path)))
+        return True
+
+    monkeypatch.setattr(subprocess, "run", boundary)
+    monkeypatch.setattr(gw, "get_launchd_label", lambda: label)
+    monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(gw, "_locate_launchd_gateway_service", lambda _: (None, None))
+    monkeypatch.setattr(gw, "_prepare_service_launcher", lambda: None)
+    monkeypatch.setattr(gw, "generate_launchd_plist", lambda: plistlib.dumps(current).decode())
+    monkeypatch.setattr(gw.gateway_service_owner, "refuse_temp_home_service_write", lambda *_: False)
+    monkeypatch.setattr(gw, "_retry_launchctl_bootstrap_until_registered", verify_bootstrap)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
+    deadline = time.monotonic() + 10
+    if case == "foreign":
+        with pytest.raises(service.RuntimeStartError, match="service_identity_unverified"):
+            service.discover_existing_gateway_service(home, deadline=deadline)
+        assert not calls and plist.read_bytes() == original
+        return
+
+    assert verify_launchd_plist(stale, label, home)
+    found = service.discover_existing_gateway_service(home, deadline=deadline)
+    assert found.stale_definition == plist
+    service.start_existing_gateway_service(found, deadline=deadline)
+    if case in {"loaded", "loaded_disk_current"}:
+        assert calls[0] == ("bootout", target)
+    else:
+        assert len(calls) == 1
+    assert calls[-1] == ("bootstrap", target.rsplit("/", 1)[0], str(plist))
+    assert plistlib.loads(plist.read_bytes()) == current
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_systemd_verifies_exact_legacy_inline_unit(tmp_path):
+    from hermes_cli import gateway as gw
+    from hermes_cli.gateway_runtime_service_identity import verify_systemd
+
+    argv = _base_inline_argv(gw.PROJECT_ROOT, sys.executable, ["gateway", "run"], home=tmp_path)
+    props = dict(
+        User=str(os.getuid()), DynamicUser="no", EnvironmentFiles="", PassEnvironment="", UnsetEnvironment="",
+        PAMName="", RootDirectory="", RootImage="", ExecStartPre="", ExecCondition="", DropInPaths="",
+        Environment=f'"HERMES_HOME={tmp_path}"',
+    )
+    for expected in [True, False]:
+        if not expected:
+            argv[3] += "; print('foreign')"
+        props["ExecStart"] = f"{{ path={argv[0]} ; argv[]={' '.join(argv)} ; ignore_errors=no ; }}"
+        if expected:
+            assert verify_systemd(props, "", tmp_path, system=False)
+        else:
+            with pytest.raises(ValueError, match="service_identity_unverified"):
+                verify_systemd(props, "", tmp_path, system=False)
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_legacy_systemd_unit_reloads_before_restart(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway as gw, gateway_runtime_service as service
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    unit = f"hermes-gateway-{service.service_suffix(home)}.service"
+    path = tmp_path / ".config/systemd/user" / unit
+    path.parent.mkdir(parents=True)
+    argv = _base_inline_argv(gw.PROJECT_ROOT, sys.executable, ["gateway", "run"], home=home)
+    path.write_text(
+        f'[Service]\nEnvironment="HERMES_HOME={home}"\nExecStart={gw._systemd_command(argv)}\n',
+        encoding="utf-8",
+    )
+    props = dict(
+        LoadState="loaded", ActiveState="active", UnitFileState="enabled", FragmentPath=str(path),
+        User=str(os.getuid()), DynamicUser="no", EnvironmentFiles="", PassEnvironment="", UnsetEnvironment="",
+        PAMName="", RootDirectory="", RootImage="", ExecStartPre="", ExecCondition="", DropInPaths="",
+        Environment=f'"HERMES_HOME={home}"',
+        ExecStart=f"{{ path={argv[0]} ; argv[]={' '.join(argv)} ; ignore_errors=no ; }}",
+    )
+    current = "[Service]\nExecStart=/managed/bin/hermes gateway run\n"
+    actions = []
+
+    def boundary(args, *_args, **_kwargs):
+        if "show" in args:
+            values = props if "--user" in args else {"LoadState": "not-found"}
+            return SimpleNamespace(returncode=0, stdout="\n".join(f"{key}={value}" for key, value in values.items()))
+        if "show-environment" in args:
+            return SimpleNamespace(returncode=0, stdout="")
+        assert args[-2:] == ("restart", unit)
+        actions.append("restart")
+        return SimpleNamespace(returncode=0)
+
+    def manager_reload(args, **kwargs):
+        assert args == ["daemon-reload"] and not kwargs["system"]
+        assert path.read_text(encoding="utf-8") == current
+        actions.append("daemon-reload")
+
+    monkeypatch.setattr(service, "_run", boundary)
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: path)
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **_: current)
+    monkeypatch.setattr(gw, "_prepare_service_launcher", lambda **_: None)
+    monkeypatch.setattr(gw, "_run_systemctl", manager_reload)
+    monkeypatch.setattr(gw.gateway_service_owner, "refuse_temp_home_service_write", lambda *_: False)
+    deadline = time.monotonic() + 10
+    found = service._systemd(home, deadline)
+    assert found.running and found.stale_definition == path
+    service.start_existing_gateway_service(found, deadline=deadline)
+    assert actions == ["daemon-reload", "restart"]
