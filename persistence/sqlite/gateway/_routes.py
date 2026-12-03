@@ -7,7 +7,7 @@ import time
 
 from ..conversation._store.rules import EPOCH_MAX, EPOCH_MIN
 from persistence.authority.vocabulary import RETRY_HORIZON_S
-from persistence.gateway.routing import route_namespace
+from persistence.gateway.routing import DEFAULT_ROUTE_NAMESPACES, route_namespace
 
 from .._schema import _rebuild_table
 from .._schema_ddl import _RESET_CHILD_SQL, _RESET_END_REASONS_SQL, _sql_json_extract
@@ -60,7 +60,7 @@ def route_fence_key(namespace, session_id):
 
 
 # True when a routing save must skip an entry, checked only against the profile the route belongs
-# to: this store's own marker for a launch (``main``) route, that profile's fence for a secondary's.
+# to: this store's own marker for a default-profile route, that profile's fence for a secondary's.
 # A launch-keyed route to an id this store holds no session of can only name another profile's
 # session, so a secondary's fence covers it too (``fence_shared_routes``). A sweep's fence stops
 # fencing at the horizon by itself: only the owner's own store sweeps the owner's marker, and nothing
@@ -74,7 +74,7 @@ def route_fence_key(namespace, session_id):
 ROUTE_RETIRED_SQL = """(
     EXISTS (SELECT 1 FROM state_meta m
              WHERE m.key = :retired_prefix || json_extract(:entry, '$.session_id')
-               AND (:ns = 'main' OR NOT CASE WHEN json_valid(m.value)
+               AND (:default_route OR NOT CASE WHEN json_valid(m.value)
                                              THEN json_extract(m.value, '$.own') IS NOT NULL ELSE 0 END))
     OR EXISTS (SELECT 1 FROM state_meta f
                 WHERE f.key = :fence_prefix || :ns || ':' || json_extract(:entry, '$.session_id')
@@ -88,7 +88,9 @@ ROUTE_RETIRED_SQL = """(
 
 def route_retired_params(session_key, entry_json, now):
     """The named parameters of ``ROUTE_RETIRED_SQL`` for one routing entry saved at *now*."""
-    return {'entry': entry_json, 'ns': route_namespace(session_key), 'now': now, 'horizon': RETRY_HORIZON_S,
+    namespace = route_namespace(session_key)
+    return {'entry': entry_json, 'ns': namespace, 'default_route': namespace in DEFAULT_ROUTE_NAMESPACES,
+            'now': now, 'horizon': RETRY_HORIZON_S,
             'retired_prefix': RETIRED_PREFIX, 'fence_prefix': ROUTE_FENCE_PREFIX}
 
 

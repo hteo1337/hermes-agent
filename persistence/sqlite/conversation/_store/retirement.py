@@ -4,6 +4,7 @@
 import json
 import time
 from persistence.core.errors import AuthorityRefusal
+from persistence.gateway.routing import route_namespace
 from persistence.sqlite._policy_index import policy_summaries
 from persistence.sqlite._state.keys import admission_fingerprint
 from persistence.core.canonical import canonical_json as _json
@@ -47,7 +48,7 @@ def _compact_result(conn, admission_id):
     conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json(encode_result(value)), RESULT_PREFIX + admission_id))
 
 
-def retire_terminal_receipts(conn, session_ids, *, media_root):
+def retire_terminal_receipts(conn, session_ids, *, media_root, artifact_keys=None):
     from persistence.sqlite.conversation._store.terminal import ADMISSION_PREFIX, WORKER_PREFIX, identity_key
     for sid in session_ids:
         admissions = conn.execute('SELECT * FROM session_admissions WHERE target_session_id=?', (sid,)).fetchall()
@@ -58,7 +59,7 @@ def retire_terminal_receipts(conn, session_ids, *, media_root):
         for raw in admissions:
             row = dict(raw)
             from persistence.sqlite.conversation._store.media import retire_media
-            retire_media(conn, json.loads(row['payload_json']), row['request_id'], media_root=media_root)
+            retire_media(conn, json.loads(row['payload_json']), row['request_id'], media_root=media_root, artifact_keys=artifact_keys)
             # Keep the digest for exact retries, not another copy of user input/history.
             row['payload_json'] = '{}'
             row['lineage_json'] = '[]'
@@ -95,7 +96,7 @@ _LIVE_LEDGER_SQL = """SELECT 1 FROM session_admissions WHERE target_session_id=?
     UNION ALL SELECT 1 FROM worker_executions WHERE session_id=? AND status IN ('registered','running','unknown') LIMIT 1"""
 
 
-def retire_sessions(conn, session_ids, *, expiring=(), media_root):
+def retire_sessions(conn, session_ids, *, expiring=(), media_root, namespaces=None, artifact_keys=None):
     """The complete deletion fence for ids that are being deleted in this transaction.
 
     Terminal receipts alone are not enough: without the ``RETIRED_PREFIX`` marker an exact
@@ -105,10 +106,10 @@ def retire_sessions(conn, session_ids, *, expiring=(), media_root):
     ``delete_session*``, prunes and sweeps) must publish the whole fence, so it lives here once.
     The marker of an id in *expiring* (a housekeeping sweep's) ages out at the retry horizon."""
     from persistence.sqlite.conversation._store.media import retire_spillover
-    retire_spillover(conn, session_ids)  # before the caller's DELETEs take the pointers away
-    retire_terminal_receipts(conn, session_ids, media_root=media_root)
+    retire_spillover(conn, session_ids, artifact_keys=artifact_keys)  # before the caller's DELETEs take the pointers away
+    retire_terminal_receipts(conn, session_ids, media_root=media_root, artifact_keys=artifact_keys)
     retire_mutation_receipts(conn, session_ids)
-    retire_routes(conn, session_ids, expiring=expiring)
+    retire_routes(conn, session_ids, expiring=expiring, namespaces=namespaces)
     from persistence.sqlite.conversation._store.local import retire_local_receipts
     retire_local_receipts(conn, session_ids)
 
@@ -167,7 +168,51 @@ def _derived_api_sessions(conn, session_ids):
         (json.dumps(list(session_ids)),))}
 
 
-def retire_prunable(conn, session_ids, *, media_root):
+def select_prunable_batch(conn, eligible, edges, limit, *, guarded):
+    """Select complete connected lineages, without spending the budget on busy groups."""
+    conversations = _local_conversations(conn)
+    neighbors = {}
+    for parent, child in edges:
+        neighbors.setdefault(parent, set()).add(child)
+        neighbors.setdefault(child, set()).add(parent)
+    local, _ = conversations
+    visited, selected = set(), set()
+    for sid in sorted(eligible):
+        if sid in visited:
+            continue
+        whole, pending = set(), [sid]
+        while pending:
+            member = pending.pop()
+            if member in whole:
+                continue
+            whole.add(member)
+            pending.extend(neighbors.get(member, ()))
+            pending.extend(local.get(member, ()))
+        visited.update(whole)
+        if (len(whole) > limit - len(selected) or not whole <= eligible
+                or not _quiet_lineage(conn, whole) or guarded(whole)):
+            continue
+        selected.update(whole)
+        if len(selected) == limit:
+            break
+    return selected, conversations
+
+
+def _quiet_lineage(conn, ids):
+    for sid in ids:
+        if conn.execute(_LIVE_LEDGER_SQL, (sid, sid)).fetchone():
+            return False
+        if conn.execute(
+            "SELECT 1 FROM state_meta WHERE key IN (?, ?, ?) AND "
+            "CASE WHEN json_valid(value) THEN COALESCE(json_extract(value, '$.status'), 'active') = 'active' "
+            "ELSE 1 END",
+            (f"loop:{sid}", f"heartbeat:{sid}", f"goal:{sid}"),
+        ).fetchone():
+            return False
+    return True
+
+
+def retire_prunable(conn, session_ids, *, media_root, conversations=None, namespaces=None, artifact_keys=None):
     """Sweep variant of :func:`retire_sessions`: fence the idle sessions and return only those ids.
     A session with live or unknown work is skipped, so one busy row cannot abort a whole
     prune/empty-session sweep (explicit deletes still refuse with ``session_busy``). A local
@@ -181,14 +226,18 @@ def retire_prunable(conn, session_ids, *, media_root):
     first unfenced id, so an aged-out marker would send the next turn back to the swept generation.
     A Bot Chat's mailbox receipts also outlive the horizon. A caller-named API id is not derived:
     its marker ages out, so the caller can use that id again, as for any other swept session."""
-    swept, (conversations, derived) = set(session_ids), _local_conversations(conn)
+    if not session_ids:
+        return []
+    swept = set(session_ids)
+    conversations, derived = _local_conversations(conn) if conversations is None else conversations
 
     def removable(sid):
         whole = conversations.get(sid, (sid,))
         return swept.issuperset(whole) and not any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in whole)
     quiet = [sid for sid in session_ids if removable(sid)]
     derived |= _derived_api_sessions(conn, quiet)
-    retire_sessions(conn, quiet, expiring=[sid for sid in quiet if sid not in derived], media_root=media_root)
+    retire_sessions(conn, quiet, expiring=[sid for sid in quiet if sid not in derived],
+                    media_root=media_root, namespaces=namespaces, artifact_keys=artifact_keys)
     return quiet
 
 
@@ -224,7 +273,7 @@ def _mark_retired(conn, key, *, expires, **fields):
                      "ELSE json_remove(excluded.value, '$.own') END", (key, json.dumps(value)))
 
 
-def retire_routes(conn, session_ids, *, expiring=()):
+def retire_routes(conn, session_ids, *, expiring=(), namespaces=None):
     expiring = set(expiring)
     for sid in session_ids:
         _mark_retired(conn, RETIRED_PREFIX + sid, expires=sid in expiring, own=True)
@@ -232,6 +281,7 @@ def retire_routes(conn, session_ids, *, expiring=()):
         conn.execute('DELETE FROM state_meta WHERE key=?', (VIEWER_CLOSE_PREFIX + sid,))
     targets = set(session_ids)
     for row in conn.execute('SELECT scope,session_key,entry_json FROM gateway_routing').fetchall():
-        if entry_session_id(row['entry_json']) in targets:
+        if (entry_session_id(row['entry_json']) in targets
+                and (namespaces is None or route_namespace(row['session_key']) in namespaces)):
             conn.execute('DELETE FROM gateway_routing WHERE scope=? AND session_key=?',
                          (row['scope'], row['session_key']))
