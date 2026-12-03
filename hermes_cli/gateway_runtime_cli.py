@@ -9,6 +9,8 @@ INVALID_INVOCATION = {"state": "inaccessible", "reason_code": "invalid_invocatio
 
 
 def ensure_exit_code(result) -> int:
+    if result.reason_code == "owner_changed":
+        return 8
     if result.reason_code == "deadline":
         return 5
     if result.reason_code in {"authorization", "profile_mismatch", "gateway_elevated", "gateway_other_session"}:
@@ -19,6 +21,8 @@ def ensure_exit_code(result) -> int:
 
 def _verdict_payload(result) -> dict:
     payload = asdict(result)
+    if result.older_owner is None:
+        del payload["older_owner"]
     if result.endpoint:
         payload["endpoint"]["capabilities"] = sorted(result.endpoint.capabilities)
     # The code THIS client (and any gateway it starts) runs, resolved exactly like the owner's
@@ -37,11 +41,16 @@ def _emit(payload, code) -> None:
 def cmd_gateway_ensure(args) -> None:
     from hermes_constants import get_hermes_home
     from hermes_cli.gateway_runtime import ensure_gateway_runtime
+    from hermes_cli.gateway_runtime_replace import GatewayOwnerIdentity
 
     try:
         # Legacy imported utilities can print; protocol stdout belongs only to us.
         with redirect_stdout(sys.stderr):
-            result = ensure_gateway_runtime(get_hermes_home(), timeout=float(args.timeout))
+            identity = getattr(args, "expected_owner", None)
+            owner = GatewayOwnerIdentity(*identity) if identity is not None else None
+            if owner is not None and (owner.pid <= 1 or owner.start_time <= 0):
+                raise ValueError("invalid expected owner")
+            result = ensure_gateway_runtime(get_hermes_home(), timeout=float(args.timeout), expected_owner=owner)
         payload, code = _verdict_payload(result), ensure_exit_code(result)
     except (ValueError, TypeError):
         payload, code = INVALID_INVOCATION, 2
@@ -74,7 +83,8 @@ def cmd_gateway_attach(args) -> None:
     scrub_client_launch_env()
     with redirect_stdout(sys.stderr):
         try:
-            attached = attach_gateway(get_hermes_home(), start=args.start, recover=args.recover, timeout=timeout)
+            attached = attach_gateway(get_hermes_home(), start=args.start, recover=args.recover,
+                                      timeout=timeout, replace_older=args.recover)
         except TicketUnavailable as exc:
             # Attachable at discovery, then no ticket (the owner went away or refused the grant).
             attached = GatewayAttach(GatewayDiscovery("inaccessible", reason_code="ticket_unavailable",

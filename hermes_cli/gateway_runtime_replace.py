@@ -1,11 +1,8 @@
 """Replace a gateway left running by an older Hermes on this install's own home.
 
-After an upgrade the old daemon keeps answering the home's control socket, but its ``identify`` has
-no ``runtime_protocol`` (it predates the session-authority runtime). Every client of this version
-ensures through :func:`hermes_cli.gateway_runtime.ensure_gateway_runtime` (the TUI bootstrap,
-Desktop's ``hermes gateway ensure``, ``hermes chat``), so ensure replaces that owner once, exactly as
-``hermes gateway stop`` would stop it (a planned-stop marker in the owner's home, then SIGTERM; a
-bounded wait; a start-time-guarded force kill), and then starts the current one the normal way.
+An upgrade client can pass the PID and published start time from its own discovery.
+The stop path re-identifies the owner and validates that pin before writing a planned-stop
+marker or sending a signal.
 
 Refused, never stopped:
 - a gateway that speaks a NEWER runtime protocol than this client (a downgrade must not kill it);
@@ -18,6 +15,7 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +31,23 @@ REFUSAL_DETAIL = {
     "owner_did_not_exit": "an older Hermes gateway owns this profile and did not stop; run: hermes gateway stop",
     "owner_unreachable": "an older Hermes gateway owns this profile; run: hermes gateway stop",
 }
+
+
+@dataclass(frozen=True)
+class GatewayOwnerIdentity:
+    pid: int
+    start_time: int
+
+
+def observed_older_owner(control: Path, payload: dict) -> GatewayOwnerIdentity | str:
+    """Identify a replaceable owner, preserving the process fingerprint it published."""
+    owner = _verified_owner(control, payload)
+    if isinstance(owner, str):
+        return owner
+    recorded = payload.get("start_time")
+    if type(recorded) is not int or recorded <= 0:
+        return "owner_unverified"
+    return GatewayOwnerIdentity(owner[0], recorded)
 
 
 def _install_root() -> Path:
@@ -69,6 +84,8 @@ def _within_install(home: Path, root: Path) -> bool:
 
 def _verified_owner(control: Path, payload: dict) -> tuple[int, Any] | str:
     protocol = payload.get("runtime_protocol")
+    if protocol is not None and type(protocol) is not int:
+        return "owner_unverified"
     if type(protocol) is int and protocol > 1:
         return "owner_newer"
     # Discovery can race a replacement that binds the same control route.
@@ -122,29 +139,34 @@ def _wait_gone(pid: int, seconds: float) -> bool:
     return True
 
 
-def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
+def replace_incompatible_owner(home: Path, *, deadline: float, expected_owner: GatewayOwnerIdentity) -> str | None:
     """Stop the older-Hermes gateway answering for *home*; None once it is gone, else a refusal code
     (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that."""
-    from gateway.status import terminate_pid
+    from gateway.status import get_process_start_time, terminate_pid
     budget = deadline - time.monotonic()
     if budget <= 0:
         return "owner_unreachable"
     try:
         found = _identify(home, timeout=min(2.0, budget))
     except (OSError, ValueError, TypeError):  # timeout, refused/denied peer, malformed reply
-        return "owner_unreachable"
+        return "owner_changed"
     if found is None:
-        return None  # it is already gone: nothing to replace
+        return "owner_changed"
     control, payload = found
     verdict = _verified_owner(control, payload)
     if isinstance(verdict, str):
         return verdict
     pid, start_time = verdict
-    _write_planned_stop(control, pid, start_time)
+    recorded = payload.get("start_time")
+    if type(recorded) is not int or GatewayOwnerIdentity(pid, recorded) != expected_owner:
+        return "owner_changed"
+    _write_planned_stop(control, pid, start_time, strict=True)
     graceful = min(_GRACEFUL_STOP_SECONDS, max(deadline - time.monotonic() - _FORCED_STOP_SECONDS, 1.0))
     try:
         if os.name != "nt":
             # Windows has no SIGTERM for an asyncio loop: the marker watcher IS its graceful stop.
+            if get_process_start_time(pid) != start_time:
+                return "owner_changed"
             terminate_pid(pid, expected_start_time=start_time)
         if _wait_gone(pid, graceful):
             return None

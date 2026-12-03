@@ -89,14 +89,16 @@ def failure_message(receipt: GatewayDiscovery) -> str:
     return "\n".join([head, *(f"gateway {receipt.state}: {line}" for line in lines)])
 
 
-def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, timeout: float) -> GatewayAttach:
+def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, timeout: float,
+                   replace_older: bool = False) -> GatewayAttach:
     """Attach a local client to the owner serving ``home`` (the caller's profile home).
 
     ``start`` ensures the owner (a client's first launch); otherwise this only discovers it, except
     ``recover``, which re-ensures whenever the owner is not ready: crashed, ended by its idle exit,
-    stopped with ``hermes gateway stop``, or an older Hermes's gateway (ensure replaces that one). A
+    or stopped with ``hermes gateway stop``. A
     restart's after-turn wait is attachable as it is (#139041). ``timeout`` bounds an ensure; a
     discovery waits at most ``DISCOVER_TIMEOUT`` of it. A daemon this starts ends itself once idle.
+    The public CLI opts into ``replace_older`` with explicit ``--recover``, pinning the discovered owner.
     A failed mint (control socket I/O, a refused or changed grant) raises ``TicketUnavailable``.
     """
     from hermes_cli.gateway_runtime import (attachable, discover_gateway_endpoint, ensure_gateway_runtime,
@@ -108,7 +110,8 @@ def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, time
     receipt = (ensure_gateway_runtime(home, timeout=timeout, idle_exit=True) if start
                else discover_gateway_endpoint(home, timeout=min(timeout, DISCOVER_TIMEOUT)))
     if not start and recover and not attachable(receipt):
-        receipt = ensure_gateway_runtime(home, timeout=timeout, idle_exit=True)
+        receipt = ensure_gateway_runtime(home, timeout=timeout, idle_exit=True,
+                                         expected_owner=receipt.older_owner if replace_older else None)
     if not attachable(receipt):
         return GatewayAttach(receipt)
     return GatewayAttach(receipt, mint_ticket(home, receipt.endpoint))

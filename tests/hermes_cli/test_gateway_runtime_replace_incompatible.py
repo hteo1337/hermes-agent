@@ -1,11 +1,4 @@
-"""An owner from an older Hermes on the SAME home is replaced by ensure, never reported forever.
-
-Upgrade path (Windows Desktop report, TUI "retrying in 30s" forever): the pre-protocol gateway a user
-left running answers ``identify`` without ``runtime_protocol``. Every client of this install ensures
-through ``ensure_gateway_runtime`` (TUI bootstrap, Desktop's ``hermes gateway ensure``), so that is
-where the old owner is stopped the way ``hermes gateway stop`` stops it and the current one started.
-A gateway of another install (a home that resolves outside this install's root) stays refused.
-"""
+"""Older runtime replacement requires a verified caller-supplied owner identity."""
 from __future__ import annotations
 
 import os
@@ -44,22 +37,65 @@ def _script(monkeypatch, verdicts):
     return seen
 
 
+def test_unpinned_ensure_does_not_replace_an_incompatible_owner(home, monkeypatch):
+    stopped = []
+    _script(monkeypatch, [GatewayDiscovery("incompatible", reason_code="runtime_protocol")])
+    monkeypatch.setattr(replace, "replace_incompatible_owner",
+                        lambda h, **kwargs: stopped.append(h) or "owner_did_not_exit")
+
+    result = runtime.ensure_gateway_runtime(home, timeout=5)
+
+    assert (result.state, result.reason_code) == ("incompatible", "runtime_protocol")
+    assert stopped == []
+
+
+_PIN = replace.GatewayOwnerIdentity(1234, 5678)
+_OLDER = GatewayDiscovery("incompatible", reason_code="runtime_protocol", older_owner=_PIN)
+
+
+@pytest.mark.parametrize("changes_during_reidentify", [False, True])
+def test_pinned_ensure_refuses_a_different_owner(home, monkeypatch, changes_during_reidentify):
+    actual = replace.GatewayOwnerIdentity(_PIN.pid, _PIN.start_time + 1)
+    _script(monkeypatch, [_OLDER if changes_during_reidentify else GatewayDiscovery(
+        "incompatible", reason_code="runtime_protocol", older_owner=actual)])
+    monkeypatch.setattr(replace, "_identify", lambda h, timeout: (
+        home, _owner_payload(home, actual.pid, actual.start_time)))
+    monkeypatch.setattr(replace, "verify_local_owner", lambda control, payload: (actual.pid, actual.start_time))
+    stopped = []
+    monkeypatch.setattr(replace, "_write_planned_stop", lambda *args, **kwargs: stopped.append(args))
+    from gateway import status
+    monkeypatch.setattr(status, "terminate_pid", lambda *args, **kwargs: stopped.append(args))
+
+    result = runtime.ensure_gateway_runtime(home, timeout=5, expected_owner=_PIN)
+
+    assert result.reason_code == "owner_changed"
+    assert stopped == []
+
+
 def test_ensure_replaces_an_incompatible_owner_of_this_home(home, monkeypatch):
     stopped = []
-    _script(monkeypatch, [GatewayDiscovery("incompatible", reason_code="runtime_protocol"),
-                          GatewayDiscovery("absent"), _ready(home)])
-    monkeypatch.setattr(replace, "replace_incompatible_owner",
-                        lambda h, *, deadline: stopped.append(h) or None)
+    _script(monkeypatch, [_OLDER, GatewayDiscovery("absent"), _ready(home)])
+    from gateway import status
+    monkeypatch.setattr(replace, "_identify", lambda h, timeout: (
+        home, _owner_payload(home, _PIN.pid, _PIN.start_time)))
+    monkeypatch.setattr(replace, "verify_local_owner", lambda control, payload: (_PIN.pid, _PIN.start_time))
+    monkeypatch.setattr(status, "get_process_start_time", lambda pid: _PIN.start_time)
+    monkeypatch.setattr(status, "terminate_pid",
+                        lambda pid, **kwargs: stopped.append((pid, kwargs["expected_start_time"])))
+    monkeypatch.setattr(replace, "_wait_gone", lambda pid, seconds: True)
     from hermes_cli import gateway_runtime_service as service, gateway_runtime_start as start
     monkeypatch.setattr(service, "discover_existing_gateway_service", lambda h, deadline: None)
     monkeypatch.setattr(start, "spawn_unmanaged_gateway",
                         lambda h, deadline, idle_exit=False: SimpleNamespace(poll=lambda: None, pid=1))
     monkeypatch.setattr(start, "stdio_log_size", lambda h: 0)
 
-    result = runtime.ensure_gateway_runtime(home, timeout=5)
+    result = runtime.ensure_gateway_runtime(home, timeout=5, expected_owner=_PIN)
 
     assert result.state == "ready"
-    assert stopped == [home]
+    marker = home / ".gateway-planned-stop.json"
+    assert marker.exists()
+    if os.name != "nt":
+        assert stopped == [(_PIN.pid, _PIN.start_time)]
 
 
 def test_a_current_protocol_owner_without_session_authority_is_not_replaced(home, monkeypatch):
@@ -68,29 +104,29 @@ def test_a_current_protocol_owner_without_session_authority_is_not_replaced(home
     calls = []
     _script(monkeypatch, [GatewayDiscovery("incompatible", reason_code="session_authority_unavailable")])
     monkeypatch.setattr(replace, "replace_incompatible_owner",
-                        lambda h, *, deadline: calls.append(h) or None)
-    result = runtime.ensure_gateway_runtime(home, timeout=5)
+                        lambda h, *, deadline, expected_owner: calls.append(h) or None)
+    result = runtime.ensure_gateway_runtime(home, timeout=5, expected_owner=_PIN)
     assert result.reason_code == "session_authority_unavailable" and calls == []
 
 
 def test_ensure_replaces_at_most_once_then_reports(home, monkeypatch):
     calls = []
-    _script(monkeypatch, [GatewayDiscovery("incompatible", reason_code="runtime_protocol")])
+    _script(monkeypatch, [_OLDER])
     monkeypatch.setattr(replace, "replace_incompatible_owner",
-                        lambda h, *, deadline: calls.append(h) or None)
+                        lambda h, *, deadline, expected_owner: calls.append(h) or None)
 
-    result = runtime.ensure_gateway_runtime(home, timeout=5)
+    result = runtime.ensure_gateway_runtime(home, timeout=5, expected_owner=_PIN)
 
     assert (result.state, result.reason_code) == ("incompatible", "runtime_protocol")
     assert calls == [home]
 
 
 def test_a_refused_replacement_is_reported_with_its_reason(home, monkeypatch):
-    _script(monkeypatch, [GatewayDiscovery("incompatible", reason_code="runtime_protocol")])
+    _script(monkeypatch, [_OLDER])
     monkeypatch.setattr(replace, "replace_incompatible_owner",
-                        lambda h, *, deadline: "foreign_install")
+                        lambda h, *, deadline, expected_owner: "foreign_install")
 
-    result = runtime.ensure_gateway_runtime(home, timeout=5)
+    result = runtime.ensure_gateway_runtime(home, timeout=5, expected_owner=_PIN)
 
     assert (result.state, result.reason_code) == ("incompatible", "runtime_protocol")
     assert result.detail and "another Hermes install" in result.detail
@@ -123,7 +159,9 @@ def owner(home, monkeypatch):
 def test_replacement_stops_the_verified_old_owner_with_a_planned_stop(home, owner, monkeypatch):
     import time
     monkeypatch.setattr(replace, "_install_root", lambda: home)
-    refusal = replace.replace_incompatible_owner(home, deadline=time.monotonic() + 15)
+    from gateway.status import get_process_start_time
+    pin = replace.GatewayOwnerIdentity(owner.pid, get_process_start_time(owner.pid))
+    refusal = replace.replace_incompatible_owner(home, deadline=time.monotonic() + 15, expected_owner=pin)
     assert refusal is None
     assert owner.wait(5) is not None
     marker = home / ".gateway-planned-stop.json"
@@ -136,7 +174,7 @@ def test_replacement_refuses_a_recycled_pid(home, owner, monkeypatch):
     import time
     monkeypatch.setattr(replace, "_install_root", lambda: home)
     monkeypatch.setattr(replace, "_identify", lambda h, timeout: (home, _owner_payload(home, owner.pid, 1)))
-    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 5) == "owner_unverified"
+    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 5, expected_owner=_PIN) == "owner_unverified"
     assert owner.poll() is None
 
 
@@ -148,7 +186,7 @@ def test_replacement_refuses_another_installs_owner(tmp_path, home, owner, monke
     other_root = (tmp_path / "other").resolve()
     other_root.mkdir()
     monkeypatch.setattr(replace, "_install_root", lambda: other_root)
-    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 5) == "foreign_install"
+    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 5, expected_owner=_PIN) == "foreign_install"
     assert owner.poll() is None
 
 
@@ -160,7 +198,7 @@ def test_replacement_refuses_an_owner_serving_another_home(tmp_path, home, owner
     monkeypatch.setattr(replace, "_install_root", lambda: home)
     monkeypatch.setattr(replace, "_identify", lambda h, timeout: (home, _owner_payload(
         elsewhere, owner.pid, get_process_start_time(owner.pid))))
-    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 5) == "foreign_install"
+    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 5, expected_owner=_PIN) == "foreign_install"
     assert owner.poll() is None
 
 
@@ -168,4 +206,4 @@ def test_replacement_never_targets_itself(home, monkeypatch):
     import time
     monkeypatch.setattr(replace, "_install_root", lambda: home)
     monkeypatch.setattr(replace, "_identify", lambda h, timeout: (home, _owner_payload(home, os.getpid(), 1)))
-    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 5) == "owner_unverified"
+    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 5, expected_owner=_PIN) == "owner_unverified"

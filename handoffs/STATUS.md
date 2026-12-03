@@ -1,8 +1,9 @@
-# TH1-2663 STATUS
-- Security lane · dispatch/TH1-2663 · PR hteo1337/hermes-agent#8 · code head 19ad7e56c74 · ready for Teo's merge.
-- Done: kernel ITIMER_REAL startup deadline with atomic READY commit across launchd/systemd/s6/standalone ensure; legacy inline units armed in hermes_bootstrap and refreshed within the ensure deadline; systemd TimeoutStartSec = max(ceiling, fallback) + 60 s.
-- Verification on 19ad7e56c74: 62-file suite 802 passed / 9 failed / 106 skipped (7 also fail on base 5a21c09f8d3, 2 worktree-only and pass from a standalone clone); fixtures a/b/c rc=0, 0 leftover labels.
-- Review: gpt-6.2-sol, full review plus four confirmation rounds; final APPROVE (thread 01a23ca5).
-- CI: no runners on the fork (unavailable).
-- Next: Teo merges; then rollout check of WSL systemd TimeoutStartUSec and activation/retry, and retire this worktree and branch.
-- Follow-up: standalone reaper and PID-contract scope to be tracked as its own issue.
+# TH1-3142 STATUS
+- Implemented on `dispatch/TH1-3142` at base `c8e9e672b09`. The lead owns the commit and review.
+- Plain ensure returns the stop remedy for an older runtime. Pinned ensure checks the published PID and start time again before stopping. Desktop pins only its initial older-runtime retry and polls unpinned after a guarded restart.
+- Caller audit found no other production invoker of the ensure subcommand that needed automatic replacement. Explicit CLI `gateway attach --recover` retains replacement by passing its discovery pin. Internal chat, TUI, service setup and web callers remain unpinned.
+- Python related suites had 190 pass, 5 fail, 43 skip. The same 5 fail on base. The new unpinned regression fails on base because it attempts a stop. Focused Python had 18 pass, 4 skip. A parallel cold-start timeout passed on the isolated rerun and the final two-worker suite.
+- Desktop related suites had 48 pass, 14 fail, 1 skip. The same 14 fail on base with socket listen denied. Both new regressions and Electron type checking passed.
+- The real CLI socket-pair probe recorded zero stops for unpinned and stale-pin calls and one SIGTERM for the matching pin. Native socket bind was denied. Commands and output are in [TH1-3142-probe.md](TH1-3142-probe.md).
+- Logs and launch commands are in `.th1-3142-scratch`. Network-denied dependency installation used a copy of the supplied frozen environment and an offline editable install. The Python runner wrapper relocates scratch space and tolerates denied process enumeration.
+- Next for the lead is a native-socket run on a host that allows binds, followed by review and commit.

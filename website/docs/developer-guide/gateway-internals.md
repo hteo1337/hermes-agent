@@ -419,6 +419,10 @@ root for a served profile) and the interpreter they name no longer exists, as af
 a Microsoft Store update. The task and the Startup entry themselves
 are left unchanged. Ambiguous or inaccessible ownership fails closed.
 
+A verified older runtime is reported as `incompatible`/`runtime_protocol`, with its
+published PID and start time in `older_owner`. Pass the observed identity as `ensure --expected-owner PID START_TIME` to replace that owner. Ensure checks the pin again before requesting a stop and
+reports `owner_changed` (exit 8) if a different older owner answers.
+
 Before requesting a service start, `ensure` checks its canonical profile directory
 and execution account, not just its unit/task name. Linux uses the manager's
 loaded command and environment (including effective drop-ins), macOS checks the
@@ -468,6 +472,7 @@ Remove the extra write bit (`chmod o-w,g-w`) before retrying local attachment.
 | `5` | Deadline reached; startup may still be pending. |
 | `6` | Runtime draining or update in progress. |
 | `7` | Inaccessible runtime, conflicting supervisor, or startup failure. |
+| `8` | The runtime differs from the identity supplied via `--expected-owner`. |
 
 A service start command or process creation is not a readiness acknowledgement.
 A gateway that has not exposed the session-authority capability can remain
@@ -596,7 +601,7 @@ same discovery, start, recovery and verdicts.
 |------|---------|
 | (none) | Discover the owner that serves the active profile. Never start one. |
 | `--start` | Ensure the owner, as `ensure` does (a client's first launch). |
-| `--recover` | Discover; when the owner is not ready (it crashed, ended by its idle exit, was stopped, or an older Hermes's gateway answers), ensure it. Bound how often a client uses this, as Ink does with `OWNER_RECOVERY_LIMIT`, so a crash-looping owner is not restarted without pause. |
+| `--recover` | Discover; when the owner is not ready (it crashed, ended by its idle exit, or was stopped), ensure it. The public CLI also uses the identity from discovery to replace a verified older runtime. Bound how often a client uses this, as Ink does with `OWNER_RECOVERY_LIMIT`, so a crash-looping owner is not restarted without pause. |
 | `--timeout S` | Start deadline for `--start`/`--recover` (default `60`). Discovery and the ticket mint each add at most 5 seconds. `--start` and `--recover` are mutually exclusive. |
 
 When no service is installed, `attach` starts an unmanaged gateway with the idle exit: it stops

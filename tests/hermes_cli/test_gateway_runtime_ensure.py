@@ -611,7 +611,7 @@ def _a_probe_spends_the_budget(runtime, ready_after, *, seen_starting=True):
     probes = []
     start = time.monotonic()
 
-    def observe(home, deadline, replaced):
+    def observe(home, deadline, replaced, expected_owner):
         remaining(deadline)  # like the real probe: an exhausted budget is the deadline verdict
         probes.append(time.monotonic() - start)
         if len(probes) == 1 and seen_starting:
@@ -661,7 +661,7 @@ def _probes(runtime, *answers, ready_after):
     start = time.monotonic()
     queue = list(answers)
 
-    def observe(home, deadline, replaced):
+    def observe(home, deadline, replaced, expected_owner):
         remaining(deadline)  # like the real probe: an exhausted budget is the deadline verdict
         answer = queue.pop(0) if queue else None
         if answer in ("budget", "timeout"):

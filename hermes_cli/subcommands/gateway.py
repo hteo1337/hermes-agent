@@ -124,10 +124,14 @@ def build_gateway_parser(
         help="Ensure a local runtime without installing or replacing a service",
         epilog="Exit codes: 0 ready; 2 invalid invocation; 3 incompatible; "
                "4 authorization/profile mismatch; 5 deadline; 6 draining/update-paused; "
-               "7 inaccessible/conflicting supervisor. Pending startup is not readiness.")
+               "7 inaccessible/conflicting supervisor; 8 owner changed.")
     _flag(gateway_ensure, "--json", help="Emit one credential-free JSON result (default)")
     gateway_ensure.add_argument("--timeout", default="60",
                                 help="Total startup deadline in seconds (default: 60)")
+    gateway_ensure.add_argument(
+        "--expected-owner", nargs=2, type=int, metavar=("PID", "START_TIME"),
+        help="Replace an older runtime only if it matches this identity from a prior ensure reply",
+    )
     gateway_ensure.set_defaults(func=cmd_gateway_ensure)
 
     gateway_attach = gateway_subparsers.add_parser(
@@ -143,7 +147,7 @@ def build_gateway_parser(
     attach_mode = gateway_attach.add_mutually_exclusive_group()
     _flag(attach_mode, "--start", help="Start the gateway when none serves this profile")
     _flag(attach_mode, "--recover",
-        help="Discover first; start (or replace an older Hermes's) gateway only when it is not ready")
+        help="Discover first; start an absent gateway or replace the older owner observed by this call")
     gateway_attach.add_argument("--timeout", default="60",
                                 help="Start deadline in seconds for --start/--recover (default: 60)")
     gateway_attach.set_defaults(func=cmd_gateway_attach)
