@@ -23,10 +23,10 @@ values use the fatal-config path. Round positive sub-resolution intervals up
 to one tick. Keep the provisional timer live until replacement. Full config
 load, progress leases, reloads and client retries never renew it.
 
-The read-only bootstrap loader uses only stdlib at runtime, selecting the same profile, explicit file and
+The read-only bootstrap loader imports only stdlib plus PyYAML (an existing dependency; `import yaml` measured ~19 ms on m5), selecting the same profile, explicit file and
 managed overlay precedence as the full loader. Share path resolution, scalar validation and effective
-value rules. Preserve YAML semantics, including flow mappings, aliases, merges and scalar types, through
-a repository-owned pure-Python safe parser with stdlib-only imports. A partial text scan cannot silently
+value rules. Parse with `yaml.safe_load`, the same parser as the full loader, so YAML semantics match by construction
+(lead decision: no repository-owned YAML parser). A partial text scan cannot silently
 treat an unresolved override as absent. Distinguish read/parse failure from a successfully read invalid
 value, preserve existing fatal-config handling on the full path, and keep the early result fixed for this
 boot. Verify parity against the full loader for explicit files, sticky and selected profiles, managed
@@ -150,7 +150,7 @@ Audit ordinary child exec for default SIGALRM and no timer.
   `_STDOUT_DRAIN_TIMEOUT_S` and return the mapped owner status. Let the pumps own their pipes so synchronous close
   cannot block on an inherited writer. This also covers ordinary owner crashes.
 
-Assumption — use the stdlib-only pure-Python YAML reader, retain three immediate notify attempts and 60 seconds of
+Assumption — bootstrap reader uses `yaml.safe_load` (lead decision), retain three immediate notify attempts and 60 seconds of
 unit margin, and pin the m5 standalone fixture to the plain-child fallback.
 
 ## Retry and PR 4 failure modes
