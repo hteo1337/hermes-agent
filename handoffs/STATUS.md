@@ -1,7 +1,8 @@
 # TH1-2663 STATUS
-- Security lane · dispatch/TH1-2663 · PR hteo1337/hermes-agent#8 · uncommitted changes on 6fed3d0376f.
-- Confirmation round 2 (01a23c9a-b821-7f52-9908-e67b7e946f0a) · timed-out launchd bootout now checks registration and attempts restoration within the caller deadline when the job is unloaded.
-- Generated inline launchers mark classification for default and custom payloads. Bootstrap consumes the marker before launch preparation and still arms legacy inline CLI commands. Service verification accepts the preceding generated format.
-- Both regressions failed on 6fed3d0376f and passed with the fixes. The existing legacy inline test still exits by SIGALRM. Ruff 0.15.22 passed on all changed Python files.
-- The 62-file sandbox run recorded 788 passed, 19 failed, 4 errors, and 106 skipped. All nine known failures reproduced. The other ten failures and four errors match the preceding sandbox run by test ID. The native runner hit a sandbox permission error.
-- Evidence lives in .th1-2663-scratch/fix4-{red,focus,suite,ruff}.log. DESIGN is 249 lines. The lead commits and re-engages the reviewer. Live service and WSL rollout checks remain.
+- Security lane · dispatch/TH1-2663 · PR hteo1337/hermes-agent#8 · uncommitted changes on 00f39be80da.
+- Round 3 · a failed post-bootout registration query leaves time for bounded bootstrap. EIO proceeds to the supervised-PID check without another bootout.
+- Bootstrap suppresses legacy arming only for a launcher marker matching its own PID. Service verification still accepts previously generated inline definitions.
+- Four new cases failed on the base. All 16 focused cases passed after the fixes, including custom payload survival. Ruff 0.15.22 and git diff --check passed.
+- The 62-file sandbox run with a disposable HOME recorded 798 passed, 13 failed, 4 errors, and 106 skipped. Every failure and error matched the previous sandbox run by test ID. Three of the nine known failures reproduced.
+- The native runner hit EPERM. Evidence is in .th1-2663-scratch/fix5-{red,focus,ruff,suite,suite-native}.log. DESIGN is 249 lines.
+- Next · the lead commits and obtains reviewer confirmation. Live service and WSL rollout checks remain.

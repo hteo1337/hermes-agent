@@ -19,7 +19,7 @@ import sys
 
 # Only legacy inline launchers need bootstrap to classify their entry point.
 _launcher_classified = os.environ.pop("_HERMES_LAUNCHER_CLASSIFIED", None)
-if _launcher_classified is None and sys.flags.isolated and sys.argv[:1] == ["-c"]:
+if _launcher_classified != str(os.getpid()) and sys.flags.isolated and sys.argv[:1] == ["-c"]:
     try:
         __import__("hermes_startup_deadline").arm_gateway_entry()
     except ModuleNotFoundError as exc:

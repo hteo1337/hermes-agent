@@ -23,8 +23,8 @@ the original entry immediately before replacement, then exit 75 if the absolute 
 A read/parse failure leaves the fallback in force through the fatal exit. An absent key defaults to
 1,200 seconds. Round positive sub-resolution intervals up to one tick. Full config load, progress leases,
 reloads and client retries never renew the budget. A process classified as a non-owner retires its timer
-safely. Inline launchers mark classification even for custom payloads. Bootstrap consumes the marker
-before child processes can inherit it and arms legacy inline CLI commands before launch preparation.
+safely. Inline launchers set a PID marker even for custom payloads. Bootstrap consumes it and skips
+legacy arming only for a matching PID. An exec preserves the PID.
 Systemd checks unit freshness on boot. Launchd restart and install refresh the plist. Both use
 the read-only `resolve_startup_hard_timeout` function. Use the existing
 profile resolver (explicit selection, launch home and sticky selection) and config backend. Explicit
@@ -227,8 +227,8 @@ and GIL limits described above. A dependency that replaces or masks SIGALRM can 
 before any Python integrity check runs. Exact pre-deadline inline definitions are stale. The existing managed
 refresh paths regenerate them. The caller's ensure deadline bounds service-manager waits and retries.
 With under two seconds left, ensure leaves the stale job for the next call. A launchd refresh reserves
-one second for restoration. After a bootout timeout, refresh checks registration before attempting
-bootstrap. An unloaded job with unconfirmed restoration surfaces as a service-start error.
+one second for restoration. After a bootout timeout, the registration query gets at most half the
+remaining time. If it fails, bounded bootstrap tolerates EIO and checks for a supervised PID.
 Legacy units arm after interpreter startup and the bootstrap import header. A stale systemd unit or
 drop-in can preempt an in-budget boot. After local commit, fresh runtime probes establish liveness and a GIL-held hang remains outside the startup guarantee.
 On `teo-mbp-m5` (Darwin arm64, Python 3.11.15), a disposable

@@ -635,7 +635,7 @@ def _base_inline_argv(root, python, args, *, home=None):
 
 @pytest.mark.platforms("macos", "linux")
 @pytest.mark.spawns_gateway_lookalike
-@pytest.mark.parametrize("mode", ["legacy", "modern", "inherited", "oneshot", "custom"])
+@pytest.mark.parametrize("mode", ["legacy", "modern", "inherited", "foreign_sentinel", "malformed_sentinel", "oneshot", "custom"])
 def test_inline_bootstrap_arms_before_prepare_launch(tmp_path, mode):
     import signal
     import textwrap
@@ -690,6 +690,10 @@ def test_inline_bootstrap_arms_before_prepare_launch(tmp_path, mode):
         exec(payload)
     """)
     env = dict(os.environ, HERMES_HOME=str(tmp_path))
+    if mode == "foreign_sentinel":
+        env["_HERMES_LAUNCHER_CLASSIFIED"] = str(os.getpid())
+    elif mode == "malformed_sentinel":
+        env["_HERMES_LAUNCHER_CLASSIFIED"] = "invalid"
     start = time.monotonic()
     child = subprocess.run(
         [*command[:3], setup, str(root), command[3], mode, *command[4:]],
@@ -707,6 +711,7 @@ def test_inline_bootstrap_arms_before_prepare_launch(tmp_path, mode):
 @pytest.mark.platforms("macos")
 @pytest.mark.parametrize("case", [
     "unloaded", "loaded", "loaded_disk_current", "foreign", "short_deadline", "unrestored", "bootout_timeout",
+    "uncertain", "uncertain_eio",
 ])
 def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch, case):
     import pwd
@@ -739,24 +744,32 @@ def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch,
     )
     calls = []
     loaded = case != "unloaded"
+    uncertain = case in {"uncertain", "uncertain_eio"}
 
     def boundary(args, **kwargs):
         nonlocal loaded
         assert args[0] == "launchctl"
         if args[1] == "print":
+            if uncertain and calls:
+                time.sleep(kwargs["timeout"])
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
             registered = loaded and args[2] == target
             return SimpleNamespace(returncode=0 if registered else 113, stdout=output if registered else "")
         calls.append(tuple(args[1:]))
         if case == "short_deadline":
             time.sleep(min(1.5, kwargs["timeout"]))
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
-        if case == "bootout_timeout" and args[1] == "bootout":
+        if (case == "bootout_timeout" or uncertain) and args[1] == "bootout":
             loaded = False
             time.sleep(kwargs["timeout"])
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
         if case in {"unrestored", "bootout_timeout"} and args[1] == "bootstrap":
             time.sleep(kwargs["timeout"])
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        if uncertain and args[1] == "bootstrap" and case == "uncertain_eio":
+            raise subprocess.CalledProcessError(5, args)
+        if uncertain and args[1] == "list":
+            return SimpleNamespace(returncode=0, stdout='"PID" = 12345;')
         return SimpleNamespace(returncode=0)
 
     def verify_bootstrap(domain, path, name, **_kwargs):
@@ -772,7 +785,7 @@ def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch,
     monkeypatch.setattr(gw, "_prepare_service_launcher", lambda: None)
     monkeypatch.setattr(gw, "generate_launchd_plist", lambda: plistlib.dumps(current).decode())
     monkeypatch.setattr(gw.gateway_service_owner, "refuse_temp_home_service_write", lambda *_: False)
-    if case not in {"unrestored", "bootout_timeout"}:
+    if not uncertain and case not in {"unrestored", "bootout_timeout"}:
         monkeypatch.setattr(gw, "_retry_launchctl_bootstrap_until_registered", verify_bootstrap)
     monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
     if case in {"short_deadline", "unrestored", "bootout_timeout"}:
@@ -793,7 +806,7 @@ def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch,
             assert detail in result.detail
             assert [call[0] for call in calls] == ["bootout", "bootstrap"]
         return
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + (2.2 if uncertain else 10)
     if case == "foreign":
         with pytest.raises(service.RuntimeStartError, match="service_identity_unverified"):
             service.discover_existing_gateway_service(home, deadline=deadline)
@@ -804,6 +817,11 @@ def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch,
     found = service.discover_existing_gateway_service(home, deadline=deadline)
     assert found.stale_definition == plist
     service.start_existing_gateway_service(found, deadline=deadline)
+    if uncertain:
+        assert [call[0] for call in calls] == ["bootout", "bootstrap", "list"]
+        assert time.monotonic() < deadline
+        assert plistlib.loads(plist.read_bytes()) == current
+        return
     if case in {"loaded", "loaded_disk_current"}:
         assert calls[0] == ("bootout", target)
     else:

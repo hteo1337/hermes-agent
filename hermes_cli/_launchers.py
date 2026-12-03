@@ -26,7 +26,7 @@ from pm.environments import owning_home_root, payload_command_dir, store_root
 # ``sys`` attribute a launcher sets before ``import hermes_bootstrap``: pin HERMES_HOME to the
 # install's default root once the launch-time repair ran (``hermes_bootstrap._pin_launcher_home``).
 PIN_DEFAULT_HOME_FLAG = "_hermes_pin_default_home"
-LAUNCHER_CLASSIFIED_SOURCE = "os.environ['_HERMES_LAUNCHER_CLASSIFIED'] = '1'; "
+LAUNCHER_CLASSIFIED_SOURCE = "os.environ['_HERMES_LAUNCHER_CLASSIFIED'] = str(os.getpid()); "
 
 
 def _inline_string_literal(value: str) -> str:
