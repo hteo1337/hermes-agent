@@ -1,7 +1,9 @@
 # TH1-2662 STATUS
-- Done: Desktop stale-code restart passes the stale snapshot's PID + start fingerprint (`gateway restart --detach --expected-owner PID START`); CLI exits 8 `owner_changed` on mismatch with zero stops; old CLIs fail closed (skip restart, re-dial).
-- Verified on m5 (exact head): Python 12 gateway files via scripts/run_tests.sh 341 passed, 0 failed, 20 skipped (Linux-only); Desktop vitest electron/local-gateway 60 passed, 1 skipped.
-- Real path (isolated HERMES_HOME .th1-2662-scratch, live gateway untouched): wrong fingerprint exit 8, same PID, no marker; matching fingerprint exit 0, PID 19808 -> 24601.
-- Decision: macOS has no pidfd; a residual same-PID reuse window remains between the final fingerprint check and SIGUSR1 (microseconds, needs exit + PID wrap). Documented in the PR, not closed.
-- Decision: the user-driven "Restart Hermes" button keeps the unguarded restart (explicit user action, out of scope).
-- Next: Sol review + adversarial + security-auditor, then Teo merges (security lane), then deploy to m5/m4/studio/WSL and rebuild m5 Desktop.
+- PR 7 round 2 (review fixes): strict PID+fingerprint marker, a single drift-tolerant fingerprint matcher using the verified live start time, marker write failure exits 1, supervised timeout exits 1 with "restart pending", and an s6/installed-service owner reporting "none" exits 8 before any stop (detached start passes --no-supervise).
+- Verified on m5, unrestricted host:
+  - 51 restart/runtime/marker test files via scripts/run_tests.sh: 931 passed, 23 failed, 100 skipped.
+  - The 23 failures are identical on e26bb49cf25 (environment, pre-existing).
+  - Desktop unchanged this round (60 passed, 1 skipped earlier).
+- Real path, isolated HERMES_HOME: a wrong fingerprint gave exit 8 with zero stops; a matching one gave exit 0 and a new PID (42301 -> 47280).
+- Residual: the macOS check-to-kill window is documented. The ensure follow-up race is TH1-3142.
+- Next: Sol re-review, then Teo merges (security lane), then deploy to m5/m4/studio/WSL and rebuild m5 Desktop.

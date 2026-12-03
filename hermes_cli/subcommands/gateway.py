@@ -195,7 +195,8 @@ def build_gateway_parser(
     gateway_restart.add_argument(
         "--expected-owner", nargs=2, type=int, metavar=("PID", "START_TIME"),
         help="Restart only this ready gateway incarnation from the ensure endpoint. "
-             "Requires --detach. A changed or unverifiable owner prints owner_changed and exits 8.",
+             "Requires --detach. Exit 8 (owner_changed) means the owner changed, could not be "
+             "verified, or reported no supervisor while a service manager was detected.",
     )
     _add_compat_platform_flag(gateway_restart)
 

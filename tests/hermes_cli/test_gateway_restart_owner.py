@@ -61,3 +61,131 @@ def test_restart_refuses_successor_across_supervisors(monkeypatch, tmp_path):
         gw._cmd_restart(SimpleNamespace(detach=True, expected_owner=[42001, 1000]))
     assert exited.value.code == 8
     assert not stops
+
+
+@pytest.fixture
+def guarded_restart(monkeypatch, tmp_path):
+    import hermes_dir_acl
+    from gateway import status
+    from hermes_cli import gateway as gw, gateway_lifecycle_guards, gateway_runtime_discovery
+    from hermes_cli import gateway_runtime_replace, gateway_runtime_start, gateway_windows
+    from tools.environments import local
+
+    calls = []
+    pid = 42001
+    payload = {"pid": pid, "start_time": 1000, "kind": status._GATEWAY_KIND,
+               "hermes_home": str(tmp_path), "state": "ready", "runtime_protocol": 1,
+               "supervisor": "none"}
+    monkeypatch.setattr(gw, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(gw, "_refuse_from_inside_gateway", lambda *a: None)
+    monkeypatch.setattr(gw, "_running_under_s6", lambda: False)
+    monkeypatch.setattr(gw, "_installed_service_kind", lambda: None)
+    monkeypatch.setattr(gateway_lifecycle_guards, "refuse_while_sessions_live", lambda *a: None)
+    monkeypatch.setattr(gateway_runtime_replace, "_install_root", lambda: tmp_path)
+    monkeypatch.setattr(gateway_runtime_discovery, "query_identify", lambda *a, **k: payload)
+    monkeypatch.setattr(status, "_pid_exists", lambda pid: True)
+    monkeypatch.setattr(status, "get_process_start_time", lambda pid: 1001)
+    monkeypatch.setattr(status, "_write_marker", lambda path, record: calls.append(record) or True)
+    monkeypatch.setattr(gw, "_get_restart_exit_wait_budget", lambda: 10)
+    monkeypatch.setattr(gw, "_wait_for_pid_exit", lambda *a: calls.append("wait") or True)
+    monkeypatch.setattr(gw, "_service_call", lambda *a: pytest.fail("service action"))
+    monkeypatch.setattr(gw.os, "kill", lambda *a: pytest.fail("unexpected signal"))
+    monkeypatch.setattr(local, "gateway_child_env", lambda *a, **k: {})
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: False)
+    monkeypatch.setattr(gateway_windows, "windowless_gateway_restart_spec",
+                        lambda command: (command, None, {"TEST_GATEWAY": "1"}))
+    monkeypatch.setattr(gateway_runtime_start, "start_gateway_job", lambda *a, **k: None)
+    monkeypatch.setattr(gateway_runtime_start.subprocess, "Popen",
+                        lambda command, **kw: calls.append(("spawn", command)))
+    return SimpleNamespace(args=SimpleNamespace(detach=True, expected_owner=[pid, 1000]),
+                           gw=gw, payload=payload, calls=calls)
+
+
+def test_strict_marker_requires_known_start_time(monkeypatch, tmp_path):
+    import os
+
+    from gateway import status
+
+    marker = tmp_path / status._PLANNED_STOP_MARKER_FILENAME
+    monkeypatch.setattr(status, "_get_planned_stop_marker_path", lambda: marker)
+    monkeypatch.setattr(status, "_get_process_start_time", lambda pid: None)
+    record = {
+        "target_pid": os.getpid(),
+        "target_start_time": 1000,
+        "strict_start_time": True,
+        "written_at": status._utc_now_iso(),
+    }
+    assert status._write_marker(marker, record)
+    assert status.planned_stop_marker_targets_self() is False
+    assert status.consume_planned_stop_marker_for_self() is False
+    assert status._write_marker(marker, record)
+    monkeypatch.setattr(status, "_get_process_start_time", lambda pid: 1001)
+    assert status.planned_stop_marker_targets_self() is True
+    assert status.consume_planned_stop_marker_for_self() is True
+
+
+def test_guarded_standalone_restart_accepts_fingerprint_drift(guarded_restart):
+    case = guarded_restart
+    with pytest.raises(SystemExit) as exited:
+        case.gw._cmd_restart(case.args)
+    assert exited.value.code == 0
+    marker, wait, spawn = case.calls
+    assert marker["target_start_time"] == 1001
+    assert marker["strict_start_time"] is True
+    assert wait == "wait"
+    action, command = spawn
+    assert action == "spawn"
+    assert command[-4:] == ["gateway", "run", "--quiet", "--no-supervise"]
+    assert "--force" not in command
+    assert "--replace" not in command
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_guarded_restart_marker_failure_skips_wait(guarded_restart, monkeypatch, capsys, raises):
+    from gateway import status
+
+    def fail_write(*args):
+        if raises:
+            raise OSError("marker unavailable")
+        return False
+
+    monkeypatch.setattr(status, "_write_marker", fail_write)
+    with pytest.raises(SystemExit) as exited:
+        guarded_restart.gw._cmd_restart(guarded_restart.args)
+    assert exited.value.code == 1
+    assert not guarded_restart.calls
+    assert "Could not write the guarded stop marker" in capsys.readouterr().err
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_guarded_supervised_timeout_is_pending(guarded_restart, monkeypatch, capsys):
+    import signal
+
+    from gateway import status
+
+    case = guarded_restart
+    case.payload["supervisor"] = "launchd"
+    readings = iter([1001, 1001, 1002])
+    monkeypatch.setattr(status, "get_process_start_time", lambda pid: next(readings))
+    monkeypatch.delattr(case.gw.os, "pidfd_open", raising=False)
+    monkeypatch.setattr(case.gw.os, "kill", lambda pid, sig: case.calls.append((sig, pid)))
+    monkeypatch.setattr(case.gw, "_wait_for_pid_exit", lambda *a: False)
+    with pytest.raises(SystemExit) as exited:
+        case.gw._cmd_restart(case.args)
+    assert exited.value.code == 1
+    assert case.calls == [(signal.SIGUSR1, 42001)]
+    assert "restart pending" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("manager", ["s6", "systemd", "launchd", "windows"])
+def test_guarded_restart_refuses_misreported_service_owner(guarded_restart, monkeypatch, capsys, manager):
+    case = guarded_restart
+    if manager == "s6":
+        monkeypatch.setattr(case.gw, "_running_under_s6", lambda: True)
+    else:
+        monkeypatch.setattr(case.gw, "_installed_service_kind", lambda: manager)
+    with pytest.raises(SystemExit) as exited:
+        case.gw._cmd_restart(case.args)
+    assert exited.value.code == 8
+    assert capsys.readouterr().out == "owner_changed\n"
+    assert not case.calls

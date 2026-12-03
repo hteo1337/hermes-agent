@@ -163,7 +163,8 @@ def _owner_changed() -> NoReturn:
     sys.exit(8)
 
 
-def _identify_expected_owner(home: Path, pid: int, start_time: int) -> dict:
+def _identify_expected_owner(home: Path, pid: int, start_time: int) -> tuple[dict, int]:
+    from gateway.status import start_time_fingerprints_match
     from hermes_cli.gateway_runtime_discovery import query_identify
     from hermes_cli.gateway_runtime_replace import verify_local_owner
 
@@ -174,14 +175,16 @@ def _identify_expected_owner(home: Path, pid: int, start_time: int) -> dict:
     recorded = payload.get("start_time")
     if (payload.get("state") != "ready" or payload.get("runtime_protocol") != 1
             or payload.get("pid") != pid or type(recorded) is not int or recorded <= 0
-            or start_time != recorded
-            or isinstance(verify_local_owner(home, payload), str)):
+            or not start_time_fingerprints_match(start_time, recorded)):
         _owner_changed()
-    return payload
+    owner = verify_local_owner(home, payload)
+    if isinstance(owner, str) or not start_time_fingerprints_match(start_time, owner[1]):
+        _owner_changed()
+    return payload, owner[1]
 
 
 def _request_supervised_restart(pid: int, start_time: int) -> None:
-    from gateway.status import get_process_start_time
+    from gateway.status import get_process_start_time, start_time_fingerprints_match
 
     if not hasattr(signal, "SIGUSR1"):
         print("Guarded restart is unavailable for this supervised gateway.", file=sys.stderr)
@@ -197,7 +200,7 @@ def _request_supervised_restart(pid: int, start_time: int) -> None:
                 if exc.errno != errno.ENOSYS:
                     raise
         current = get_process_start_time(pid)
-        if current != start_time:
+        if current is None or not start_time_fingerprints_match(start_time, current):
             _owner_changed()
         if fd is None:
             os.kill(pid, signal.SIGUSR1)
@@ -215,6 +218,8 @@ def restart_expected_owner(args) -> None:
     from hermes_cli import gateway as gw
     from hermes_cli.gateway_lifecycle_guards import refuse_while_sessions_live
     from hermes_cli.gateway_runtime_replace import _write_planned_stop
+    from hermes_cli.gateway_runtime_start import start_detached_replacement
+    from hermes_cli.main_dashboard import _systemd_owner_for_pid
 
     pid, start_time = args.expected_owner
     if (pid <= 1 or start_time <= 0 or not args.detach
@@ -226,22 +231,34 @@ def restart_expected_owner(args) -> None:
     home = gw.get_hermes_home()
     _identify_expected_owner(home, pid, start_time)
     refuse_while_sessions_live("restart", args)
-    payload = _identify_expected_owner(home, pid, start_time)
-    supervised = payload.get("supervisor") != "none"
-    if supervised:
+    payload, live_start_time = _identify_expected_owner(home, pid, start_time)
+    if payload.get("supervisor") != "none":
         # Only the surviving, verified process receives the restart request. Its
         # normal restart exit wakes the supervisor. Never kick or restart the unit.
-        _request_supervised_restart(pid, payload["start_time"])
-        if gw._wait_for_pid_exit(pid, gw._get_restart_exit_wait_budget()):
-            if _wait_for_supervised_gateway_replacement(pid) is None:
-                print("Supervisor did not publish a replacement gateway.", file=sys.stderr)
-                sys.exit(1)
+        _request_supervised_restart(pid, live_start_time)
+        wait_budget = gw._get_restart_exit_wait_budget()
+        if not gw._wait_for_pid_exit(pid, wait_budget):
+            print(f"Gateway PID {pid} did not exit within {wait_budget:.0f}s of SIGUSR1; restart pending.",
+                  file=sys.stderr)
+            sys.exit(1)
+        if _wait_for_supervised_gateway_replacement(pid) is None:
+            print("Supervisor did not publish a replacement gateway.", file=sys.stderr)
+            sys.exit(1)
         return
 
-    # The existing watcher consumes this marker only in the targeted incarnation.
-    # A successor arriving after verification ignores it, even if the PID is reused.
-    _write_planned_stop(home, pid, payload["start_time"])
+    # s6 reports "none", and older launchers can miss an installed service.
+    if gw._running_under_s6() or gw._installed_service_kind() or _systemd_owner_for_pid(pid):
+        _owner_changed()
+
+    try:
+        written = _write_planned_stop(home, pid, live_start_time, strict=True)
+    except Exception:
+        written = False
+    if not written:
+        print("Could not write the guarded stop marker.", file=sys.stderr)
+        sys.exit(1)
     if not gw._wait_for_pid_exit(pid, gw._get_restart_exit_wait_budget()):
         print("Gateway did not exit after the guarded stop request.", file=sys.stderr)
         sys.exit(1)
-    start_restart_replacement(args, force=False)
+    # A service manager appearing during the drain must not redirect this launch.
+    sys.exit(start_detached_replacement(home, no_supervise=True))

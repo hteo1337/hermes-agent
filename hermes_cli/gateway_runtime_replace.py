@@ -99,14 +99,17 @@ def verify_local_owner(control: Path, payload: dict) -> tuple[int, int] | str:
     return pid, current
 
 
-def _write_planned_stop(control: Path, pid: int, start_time: Any) -> None:
+def _write_planned_stop(control: Path, pid: int, start_time: Any, *, strict: bool = False) -> bool:
     """The marker ``hermes gateway stop`` writes, in the OWNER's home (it reads its own), so the old
     gateway exits as a planned stop: clean exit, ``stopped`` persisted, no supervisor revival."""
     from gateway.status import _PLANNED_STOP_MARKER_FILENAME, _utc_now_iso, _write_marker
-    _write_marker(control / _PLANNED_STOP_MARKER_FILENAME, {
+    record = {
         "target_pid": pid, "target_start_time": start_time,
         "stopper_pid": os.getpid(), "written_at": _utc_now_iso(),
-    })
+    }
+    if strict:
+        record["strict_start_time"] = True
+    return _write_marker(control / _PLANNED_STOP_MARKER_FILENAME, record)
 
 
 def _wait_gone(pid: int, seconds: float) -> bool:
