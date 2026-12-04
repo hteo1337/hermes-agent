@@ -40,7 +40,7 @@ from typing import Callable, Dict, Optional, Any, List, Tuple, cast
 
 def _configure_owner_startup_deadline():
     import argparse
-    from hermes_cli.gateway_startup_deadline import configure_direct_entry
+    from hermes_cli.gateway_startup_deadline import configure_direct_entry, prepare_run_startup_policy
     from hermes_startup_deadline import arm, gateway_entry, needs_configuration
 
     if not gateway_entry(sys.argv[1:], "gateway.run"):
@@ -51,6 +51,7 @@ def _configure_owner_startup_deadline():
         parser.add_argument("--config", "-c")
         args, _ = parser.parse_known_args()
         configure_direct_entry(args.config)
+    prepare_run_startup_policy()
 
 
 if __name__ == "__main__":
@@ -5110,23 +5111,10 @@ def main():
 
 
 def _exit_after_graceful_shutdown(exit_code: int) -> None:
-    """Flush stdio, release the PID file + lock, stamp the clean exit, flush opt-in metrics, hard-exit.
-    ``os._exit`` (not ``sys.exit``): SystemExit runs ``Py_FinalizeEx``, which joins every non-daemon
-    thread — exactly the hang a wedged worker causes. It bypasses ``atexit``, so the metrics flush,
-    PID/lock release, CPU profile and bounded log drain (``QueueListener`` thread) are done here explicitly.
-    The atexit ``remove_pid_file`` / ``release_gateway_runtime_lock`` (``start_gateway``) never run either:
-    ``_stop_impl`` releases both on full shutdown, but the EARLY exits (clean-fatal-config #51228,
-    startup-aborted) raise ``SystemExit`` without it, so this idempotent backstop does (#53107).
-    """
+    """Flush bounded exit diagnostics, then let the OS close any retained descriptors."""
     for stream in (sys.stdout, sys.stderr):
         with suppress(Exception):
             stream.flush()
-    def _release_locks() -> None:
-        # BEFORE the log drain (bounded, but could take its full timeout on a wedged disk); idempotent.
-        from gateway.status import remove_pid_file, release_gateway_runtime_lock
-        remove_pid_file()
-        release_gateway_runtime_lock()
-
     def _mark_exited() -> None:
         # Single funnel every graceful exit passes through, so the next boot's unclean-death detector
         # fires only for genuine SIGKILL/OOM/VM deaths. Ownership-guarded against an old --replace life.
@@ -5149,7 +5137,7 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
         from hermes_logging import drain_log_queue
         drain_log_queue(timeout=1.0)
 
-    for _step in (_release_locks, _mark_exited, _flush_metrics, _write_cpu_profile, _drain_logs):
+    for _step in (_mark_exited, _flush_metrics, _write_cpu_profile, _drain_logs):
         _best_effort(_step)
     os._exit(exit_code)
 

@@ -12,16 +12,16 @@ import pytest
 
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("case,reason", [
-    ("custom", "deadline"), ("named", "deadline"), ("alias", "deadline"),
-    ("default", "deadline"),
+    ("custom", "service_owner_unavailable"), ("named", "service_owner_unavailable"),
+    ("alias", "service_owner_unavailable"), ("default", "service_owner_unavailable"),
     ("wrong_home", "profile_mismatch"), ("wrong_user", "service_account_mismatch"),
     ("missing_identity", "service_identity_unverified"),
-    ("omitted_empty_exec_lists", "deadline"),
+    ("omitted_empty_exec_lists", "service_owner_unavailable"),
     ("env_file", "service_identity_unverified"), ("dynamic_user", "service_identity_unverified"),
     ("wrong_command", "service_identity_unverified"), ("command_profile", "profile_mismatch"),
     ("dropin_home", "profile_mismatch"), ("manager_home", "profile_mismatch"),
 ])
-def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypatch, case, reason):
+def test_ensure_checks_effective_service_binding_without_starting(tmp_path, monkeypatch, case, reason):
     from hermes_cli import gateway_runtime as runtime
     from hermes_cli.gateway_runtime_service import service_suffix
 
@@ -104,9 +104,7 @@ def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypa
     result = runtime.ensure_gateway_runtime(home, timeout=3.0)
     assert result.reason_code == reason
     commands = [json.loads(line) for line in calls.read_text().splitlines()]
-    starts = [cmd for cmd in commands if 'start' in cmd]
-    assert len(starts) == (1 if reason == 'deadline' else 0)
-    assert all('--no-ask-password' in cmd for cmd in starts)
+    assert all("show" in cmd or "show-environment" in cmd for cmd in commands)
     assert unit.read_bytes() == original
     assert not (home / 'logs').exists()
 
@@ -486,9 +484,9 @@ def test_android_python_reaches_the_unmanaged_start(tmp_path, monkeypatch):
     assert spawned == [home.resolve()]
 
 
-def test_s6_runtime_ensure_starts_the_registered_gateway_slot(tmp_path, monkeypatch):
-    """A Docker TUI client starts its s6 gateway instead of probing systemd."""
-    from hermes_cli import gateway_runtime_service as service
+def test_s6_slot_is_only_started_by_explicit_service_management(tmp_path, monkeypatch):
+    """Ensure observes the registered slot and explicit service management can start it."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
     from hermes_cli import service_manager
 
     home = tmp_path / "data"
@@ -501,8 +499,9 @@ def test_s6_runtime_ensure_starts_the_registered_gateway_slot(tmp_path, monkeypa
         def __init__(self):
             self.scandir = scandir
 
-        def is_running(self, name):
+        def is_running(self, name, *, timeout):
             assert name == "gateway-default"
+            assert 0 < timeout <= 5
             return False
 
         def start(self, name):
@@ -515,6 +514,12 @@ def test_s6_runtime_ensure_starts_the_registered_gateway_slot(tmp_path, monkeypa
         str(home) if str(path).replace("\\", "/") == "/run/s6/container_environment/HERMES_HOME"
         else read_text(path, *args, **kwargs)))
     monkeypatch.setattr(service, "_systemd", lambda *_args: pytest.fail("s6 must not probe systemd"))
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
+
+    result = runtime.ensure_gateway_runtime(home, timeout=0.3)
+
+    assert result.reason_code == "service_owner_unavailable"
+    assert started == []
 
     found = service.discover_existing_gateway_service(home, deadline=time.monotonic() + 5)
 
@@ -711,7 +716,7 @@ def test_inline_bootstrap_arms_before_prepare_launch(tmp_path, mode):
 @pytest.mark.platforms("macos")
 @pytest.mark.parametrize("case", [
     "unloaded", "loaded", "loaded_disk_current", "foreign", "short_deadline", "unrestored", "bootout_timeout",
-    "uncertain", "uncertain_eio",
+    "uncertain", "uncertain_eio", "arrival_before_second_probe", "arrival_after_second_probe",
 ])
 def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch, case):
     import pwd
@@ -788,23 +793,38 @@ def test_legacy_launchd_definition_refreshes_before_start(tmp_path, monkeypatch,
     if not uncertain and case not in {"unrestored", "bootout_timeout"}:
         monkeypatch.setattr(gw, "_retry_launchctl_bootstrap_until_registered", verify_bootstrap)
     monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
-    if case in {"short_deadline", "unrestored", "bootout_timeout"}:
+    if case.startswith("arrival_"):
         from hermes_cli import gateway_runtime as runtime
 
-        monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *_args, **_kw: runtime.GatewayDiscovery("absent"))
+        ready_on = 2 if case == "arrival_before_second_probe" else 3
+        probes = []
+
+        def observe(*_args, **_kw):
+            probes.append(None)
+            return runtime.GatewayDiscovery("ready" if len(probes) >= ready_on else "absent")
+
+        monkeypatch.setattr(runtime, "discover_gateway_endpoint", observe)
         monkeypatch.setattr(runtime, "_update_fenced", lambda *_: False)
+        assert runtime.ensure_gateway_runtime(home, timeout=5).state == "ready"
+        assert not calls and plist.read_bytes() == original
+        assert not (home / ".gateway-planned-stop.json").exists()
+        return
+    if case in {"short_deadline", "unrestored", "bootout_timeout"}:
         timeout = 1 if case == "short_deadline" else 2.2
         start = time.monotonic()
-        result = runtime.ensure_gateway_runtime(home, timeout=timeout)
-        assert time.monotonic() - start < timeout + 0.25
+        deadline = start + timeout
+        found = service.discover_existing_gateway_service(home, deadline=deadline)
         if case == "short_deadline":
-            assert result.reason_code == "deadline"
+            with pytest.raises(TimeoutError):
+                service.start_existing_gateway_service(found, deadline=deadline)
             assert not calls and plist.read_bytes() == original
         else:
-            assert result.reason_code == "service_start_failed"
+            with pytest.raises(service.RuntimeStartError, match="service_start_failed") as failure:
+                service.start_existing_gateway_service(found, deadline=deadline)
             detail = "unloaded, restoration unconfirmed" if case == "bootout_timeout" else "restored after bootout"
-            assert detail in result.detail
+            assert detail in failure.value.detail
             assert [call[0] for call in calls] == ["bootout", "bootstrap"]
+        assert time.monotonic() - start < timeout + 0.25
         return
     deadline = time.monotonic() + (2.2 if uncertain else 10)
     if case == "foreign":
@@ -853,7 +873,8 @@ def test_systemd_verifies_exact_legacy_inline_unit(tmp_path):
 
 
 @pytest.mark.platforms("linux", "macos")
-def test_legacy_systemd_unit_reloads_before_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ready_on", [None, 2, 3], ids=["explicit-start", "before-second-probe", "after-second-probe"])
+def test_legacy_systemd_unit_can_only_be_reloaded_by_explicit_start(tmp_path, monkeypatch, ready_on):
     from types import SimpleNamespace
 
     from hermes_cli import gateway as gw, gateway_runtime_service as service
@@ -902,6 +923,25 @@ def test_legacy_systemd_unit_reloads_before_restart(tmp_path, monkeypatch):
     monkeypatch.setattr(gw, "_prepare_service_launcher", lambda **_: None)
     monkeypatch.setattr(gw, "_run_systemctl", manager_reload)
     monkeypatch.setattr(gw.gateway_service_owner, "refuse_temp_home_service_write", lambda *_: False)
+    if ready_on is not None:
+        from hermes_cli import gateway_runtime as runtime
+
+        probes = []
+
+        def observe(*_args, **_kw):
+            probes.append(None)
+            return runtime.GatewayDiscovery("ready" if len(probes) >= ready_on else "absent")
+
+        # Exercise the real systemd evidence parser against the inert manager on either POSIX host.
+        monkeypatch.setattr(service, "discover_existing_gateway_service",
+                            lambda home, deadline: service._systemd(home, deadline))
+        monkeypatch.setattr(runtime, "discover_gateway_endpoint", observe)
+        monkeypatch.setattr(runtime, "_update_fenced", lambda *_: False)
+        original = path.read_bytes()
+        assert runtime.ensure_gateway_runtime(home, timeout=5).state == "ready"
+        assert not actions and path.read_bytes() == original
+        assert not (home / ".gateway-planned-stop.json").exists()
+        return
     deadline = time.monotonic() + 10
     found = service._systemd(home, deadline)
     assert found.running and found.stale_definition == path

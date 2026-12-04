@@ -1058,12 +1058,26 @@ def _is_gateway_runtime_lock_active_strict(lock_path: Path) -> bool:
         raise RuntimeError(f"gateway runtime lock probe failed: {exc}") from exc
 
 
-def write_pid_file() -> None:
+def write_pid_file(*, generation: str | None = None) -> None:
     """Write this process's PID record via O_CREAT|O_EXCL; a racing gateway's FileExistsError
     propagates for the caller to decide."""
     path = _get_pid_path()
     make_user_dir(path.parent, parents=True, exist_ok=True)
-    _write_json_excl(path, _build_pid_record())
+    record = _build_pid_record()
+    if generation is not None:
+        record["generation"] = generation
+    if os.name == "nt":
+        _write_json_excl(path, record)
+    else:
+        import tempfile
+
+        fd, draft = tempfile.mkstemp(prefix=".gateway-pid-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(record, handle)
+            os.link(draft, path)
+        finally:
+            os.unlink(draft)
     _clear_running_pid_cache()
 
 
@@ -1485,14 +1499,15 @@ def live_gateway_pid_for_home(home: Path) -> Optional[int]:
     return get_runtime_status_running_pid(read_runtime_status(home / "gateway_state.json"), expected_home=home)
 
 
-def remove_pid_file() -> None:
+def remove_pid_file(*, generation: str | None = None) -> None:
     """Remove the PID file only if it belongs to this process: during --replace the old process's
     atexit can fire AFTER the new process wrote its own record."""
     with contextlib.suppress(Exception):
         path = _get_pid_path()
-        file_pid = _pid_from_record(_read_json_file(path))
-        if file_pid is not None and file_pid != os.getpid():
-            return  # Belongs to a different process — leave it alone.
+        record = _read_json_file(path) or {}
+        if (_pid_from_record(record) != os.getpid() or record.get("generation") != generation
+                or record.get("start_time") != _get_process_start_time(os.getpid())):
+            return
         path.unlink(missing_ok=True)
         _clear_running_pid_cache()
 
@@ -1836,7 +1851,10 @@ def take_over_scoped_lock_holder(
         return None
     owner_pid, owner_start_time, target_home = owner
     # Snapshot while the owner is alive; afterwards children are reparented.
-    owner_children = _snapshot_gateway_children(owner_pid)
+    pid_record = _read_pid_record(target_home / "gateway.pid") or {}
+    lock_record = _read_gateway_lock_record(target_home / "gateway.lock") or {}
+    owner_children = ([] if pid_record.get("generation") or lock_record.get("generation")
+                      else _snapshot_gateway_children(owner_pid))
     if not write_takeover_marker(
         owner_pid, target_home=target_home, target_start_time=owner_start_time
     ):
@@ -1958,7 +1976,7 @@ def planned_stop_marker_targets_self() -> bool:
 
 
 def get_running_pid(
-    pid_path: Optional[Path] = None, *, cleanup_stale: bool = True
+    pid_path: Optional[Path] = None, *, cleanup_stale: bool = _IS_WINDOWS
 ) -> Optional[int]:
     """PID of a running gateway (lock + PID file verified against the live process), or None.
     An explicit ``pid_path`` is a scoped query into that home's identity files: records are
@@ -2066,7 +2084,7 @@ def get_running_pid_identity_strict(pid_path: Path) -> Optional[tuple[int, float
 
 
 def get_running_pid_cached(
-    pid_path: Optional[Path] = None, *, cleanup_stale: bool = True,
+    pid_path: Optional[Path] = None, *, cleanup_stale: bool = _IS_WINDOWS,
     ttl_seconds: float = _GATEWAY_RUNNING_PID_CACHE_TTL_SECONDS,
 ) -> Optional[int]:
     """Cached ``get_running_pid()`` for dashboard polling: short TTL, invalidated on PID/lock/

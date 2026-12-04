@@ -169,8 +169,10 @@ def _hard_exit(exit_code: int) -> None:
     """``os._exit`` skips every cleanup: SIGKILL in-flight foreground commands first, they run in their
     own process group and would outlive the gateway, reparented to init."""
     with contextlib.suppress(Exception):
-        from tools.environments.base import kill_live_foreground_processes
-        kill_live_foreground_processes(now=True)
+        from hermes_cli.process_identity import gateway_guarded_owner
+        if not gateway_guarded_owner():
+            from tools.environments.base import kill_live_foreground_processes
+            kill_live_foreground_processes(now=True)
     os._exit(exit_code)
 
 
@@ -345,15 +347,6 @@ def arm_shutdown_watchdog(
         for stream in (sys.stdout, sys.stderr):
             with contextlib.suppress(Exception):
                 stream.flush()
-        # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-        # (never strand locks), then drain the log queue so logger.critical lands before os._exit.
-        with contextlib.suppress(Exception):
-            # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-            # (locks must never be stranded), then drain the async log queue so the logger.critical above
-            # actually reaches the file before os._exit bypasses atexit. (#66892)
-            from gateway.status import remove_pid_file, release_gateway_runtime_lock
-            remove_pid_file()
-            release_gateway_runtime_lock()
         with contextlib.suppress(Exception):
             from hermes_logging import drain_log_queue
             drain_log_queue(timeout=1.0)

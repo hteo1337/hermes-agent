@@ -1,5 +1,4 @@
-"""Bounded local-control discovery without diagnostic fallback or mutation (the one exception: an
-upgraded same-owner ``gateway.lock`` is narrowed to 0600, see :func:`_private_lock`)."""
+"""Read-only, bounded local control discovery without diagnostic fallback."""
 
 from __future__ import annotations
 
@@ -142,11 +141,18 @@ def connect_private(home: Path, timeout: float) -> socket.socket:
 
 def _socket_path(home: Path) -> Path:
     _private_node(home, kind="directory", home=True)
-    direct = home / "gateway.sock"
-    if os.path.lexists(direct):
-        _private_node(direct, kind="socket")
-        return direct
-    pointer = home / "gateway.sock.path"
+    from gateway.control_socket import generation_pointer
+    from gateway.status import _read_pid_record
+
+    record = _read_pid_record(home / "gateway.pid") or {}
+    if "generation" in record:
+        pointer = generation_pointer(home, record["generation"])
+    else:
+        direct = home / "gateway.sock"
+        if os.path.lexists(direct):
+            _private_node(direct, kind="socket")
+            return direct
+        pointer = home / "gateway.sock.path"
     # Reject non-regular metadata before a FIFO can wait for a writer.
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK  # windows-footgun: ok — POSIX socket discovery only
     with os.fdopen(os.open(pointer, flags), "rb") as stream:  # windows-footgun: ok — binary POSIX descriptor
@@ -215,24 +221,14 @@ def _identify_response(data: bytes, *, ticket: bool = False) -> dict:
 
 
 def _private_lock(lock: Path) -> None:
-    """Validate ``gateway.lock``; narrow an upgraded same-owner lock to 0600 first.
-
-    Main created the inode with ``open(path, "a+")`` under the umask (0644), and lock inodes are
-    never replaced, so without this an upgraded home reads ``inaccessible`` forever and nothing
-    auto-starts its owner. Only the mode is touched, only on a regular single-link inode this user
-    owns, through a NOFOLLOW descriptor; a foreign or non-regular node still raises."""
     try:
         _private_node(lock, kind="file")
     except DiscoveryError as exc:
-        if exc.reason != "unsafe_control_permissions":
+        # Legacy read permissions are safe for observation. Reservation tightens the inode.
+        info = lock.lstat()
+        if (exc.reason != "unsafe_control_permissions" or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) & 0o022):
             raise
-        from gateway.runtime_ownership import tighten_lock_mode
-        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # windows-footgun: ok — POSIX lock only
-        try:
-            tighten_lock_mode(fd)
-        finally:
-            os.close(fd)
-        _private_node(lock, kind="file")
 
 
 def missing_owner_state(home: Path) -> Literal["starting", "absent", "inaccessible"]:

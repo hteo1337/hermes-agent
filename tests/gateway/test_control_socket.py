@@ -272,25 +272,38 @@ def test_stop_removes_socket_and_pointer(home: Path):
     assert query_gateway_control(home, "identify") is None
 
 
-def test_stale_socket_file_is_replaced_on_bind(home: Path):
-    # Plant the stale file at wherever the server will actually bind
-    # (in-home OR the temp-dir fallback, depending on path length).
-    bind, _ = resolve_server_socket_path(home)
-    bind.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    bind.touch()  # crashed predecessor's leftover
+def test_preexisting_socket_path_is_preserved(home: Path, monkeypatch):
+    # Inject the kernel's collision result so this also exercises cleanup on a
+    # sandbox that forbids creating AF_UNIX sockets.
+    from gateway import control_socket
+    bind = home / "gateway.sock"
+    bind.write_text("foreign publication")
+    monkeypatch.setattr(control_socket, "resolve_server_socket_path", lambda _home: (bind, None))
 
-    async def scenario():
-        server = GatewayControlServer(
-            home, verb_handlers={"identify": lambda: {"pid": 7}}
-        )
-        assert await server.start()
-        try:
-            loop = asyncio.get_running_loop()
-            return await loop.run_in_executor(None, lambda: identify_gateway(home))
-        finally:
-            await server.stop()
+    def collision(_socket, path):
+        assert Path(path) == bind
+        raise OSError(errno.EADDRINUSE, "address already in use")
 
-    assert _run(scenario()) == {"pid": 7}
+    monkeypatch.setattr(socket.socket, "bind", collision)
+    assert not _run(GatewayControlServer(home).start())
+    assert bind.read_text() == "foreign publication"
+
+
+def test_generation_never_falls_back_to_legacy_locator(home: Path):
+    (home / "gateway.sock").touch()
+    (home / "gateway.pid").write_text(json.dumps({"pid": 7, "generation": "f" * 32}))
+    assert resolve_client_socket_path(home) is None
+
+
+def test_generation_pointer_collision_preserves_existing_file(home: Path):
+    from gateway.control_socket import _publish_pointer, generation_pointer
+
+    locator = generation_pointer(home, "a" * 32)
+    locator.write_text("original")
+    inode = locator.stat().st_ino
+    with pytest.raises(FileExistsError):
+        _publish_pointer(locator, Path("/tmp/fixture-control.sock"))
+    assert locator.read_text() == "original" and locator.stat().st_ino == inode
 
 
 @pytest.fixture()
@@ -319,19 +332,19 @@ def short_home():
         shutil.rmtree(root, ignore_errors=True)
 
 
-def _refusing_start_unix_server(monkeypatch, *, refuse_under: Path, err: int):
-    """start_unix_server that refuses paths under ``refuse_under`` with ``err``
-    and otherwise delegates — the behaviour of a Docker Desktop bind mount."""
-    real = asyncio.start_unix_server
+def _refusing_bind(monkeypatch, *, refuse_under: Path, err: int):
+    """Model the socket-path refusal of a Docker Desktop bind mount."""
+    real = socket.socket.bind
     attempts: list[str] = []
 
-    async def fake(client_connected_cb, path=None, **kwargs):
-        attempts.append(str(path))
-        if Path(path).is_relative_to(refuse_under):
-            raise OSError(err, "Operation not supported" if err == errno.EOPNOTSUPP else "refused")
-        return await real(client_connected_cb, path=path, **kwargs)
+    def fake(listener, path):
+        if listener.family == socket.AF_UNIX:
+            attempts.append(str(path))
+            if Path(path).is_relative_to(refuse_under):
+                raise OSError(err, "Operation not supported" if err == errno.EOPNOTSUPP else "refused")
+        return real(listener, path)
 
-    monkeypatch.setattr(asyncio, "start_unix_server", fake)
+    monkeypatch.setattr(socket.socket, "bind", fake)
     return attempts
 
 
@@ -347,7 +360,7 @@ def test_home_refusing_sockets_listens_on_private_fallback_both_clients_reach(sh
     home = short_home.resolve()  # the server resolves its home; macOS /tmp is a symlink to /private/tmp
     home.chmod(0o700)
     stale = home / "gateway.sock"
-    attempts = _refusing_start_unix_server(monkeypatch, refuse_under=home, err=errno.EOPNOTSUPP)
+    attempts = _refusing_bind(monkeypatch, refuse_under=home, err=errno.EOPNOTSUPP)
     for name in ("lstat", "stat"):
         real = getattr(os, name)
 
@@ -381,7 +394,7 @@ def test_bind_refused_for_other_reasons_still_fails(short_home: Path, monkeypatc
     # A live sibling (EADDRINUSE) must keep failing loudly — no silent fallback
     # that would let two gateways for one home both look healthy.
     home = short_home.resolve()  # match the server's resolved home (macOS /tmp -> /private/tmp)
-    attempts = _refusing_start_unix_server(monkeypatch, refuse_under=home, err=errno.EADDRINUSE)
+    attempts = _refusing_bind(monkeypatch, refuse_under=home, err=errno.EADDRINUSE)
 
     async def scenario():
         server = GatewayControlServer(home)

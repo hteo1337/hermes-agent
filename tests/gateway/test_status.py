@@ -196,11 +196,10 @@ class TestGatewayPidState:
         assert status.get_running_pid() is None
         assert pid_path.exists() and lock_path.exists()
 
-    def test_unscoped_live_cross_home_pid_file_is_unlinked_but_held_lock_stays(
+    def test_posix_cross_home_pid_discovery_preserves_both_files(
         self, tmp_path, monkeypatch
     ):
-        """A live gateway.pid that names ANOTHER home's gateway is poison inside this home and goes
-        on refusal (#89315); the HELD gateway.lock is the holder's and stays (#125610)."""
+        """Only the claimant may reconcile stale PID files under the reservation."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         record = {
             "pid": 4242, "kind": "hermes-gateway", "start_time": 123,
@@ -218,7 +217,7 @@ class TestGatewayPidState:
         monkeypatch.setattr(status, "get_runtime_status_running_pid", lambda: None)
 
         assert status.get_running_pid() is None
-        assert not pid_path.exists()
+        assert pid_path.exists() != status._IS_WINDOWS
         assert lock_path.exists()
 
 
@@ -258,14 +257,14 @@ class TestScopedGatewayPidQuery:
         assert pid_path.exists()
         assert (profile_dir / "gateway.lock").exists()
 
-    def test_scoped_query_still_cleans_dead_pid_record(self, tmp_path, monkeypatch):
-        # A dead PID's stale record is still cleanup-unlinked, scoped or not.
+    def test_scoped_query_preserves_dead_posix_pid_record(self, tmp_path, monkeypatch):
+        # On POSIX only the claimant may reconcile stale PID files.
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "default-home"))
         profile_dir, pid_path, _ = self._write_scoped_profile(tmp_path)
         monkeypatch.setattr(status, "is_gateway_runtime_lock_active", lambda lock: True)
         monkeypatch.setattr(status, "_pid_exists", lambda pid: False)
         assert status.get_running_pid(pid_path) is None
-        assert not pid_path.exists()
+        assert pid_path.exists() != status._IS_WINDOWS
         # gateway.lock is an ownership inode (gateway/runtime_ownership.py): a stale record
         # is cleared through the PID file only; unlinking the lock would let a contender that
         # already opened it become a second owner.

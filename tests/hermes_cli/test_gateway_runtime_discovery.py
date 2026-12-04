@@ -308,9 +308,9 @@ def test_group_write_is_private_only_when_no_other_account_has_that_primary_grou
 
 
 @pytest.mark.platforms("linux", "macos")
-def test_upgraded_same_owner_0644_lock_is_narrowed_not_inaccessible(tmp_path):
+def test_legacy_same_owner_0644_lock_is_read_only_until_reserved(tmp_path):
     """Main created gateway.lock with open("a+") under the umask (0644); the inode is never
-    replaced, so discovery and reserve must narrow it in place instead of refusing it forever.
+    replaced. Discovery leaves the mode alone and reservation narrows it in place.
     A hardlinked lock (another name shares the inode) is never chmodded."""
     import os
     import stat
@@ -322,8 +322,7 @@ def test_upgraded_same_owner_0644_lock_is_narrowed_not_inaccessible(tmp_path):
     lock.touch()
     lock.chmod(0o644)
     assert missing_owner_state(home) == 'absent'
-    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
-    lock.chmod(0o644)
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o644
     owner = ProfileOwnership()
     owner.reserve([home])
     try:

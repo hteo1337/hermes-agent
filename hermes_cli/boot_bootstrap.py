@@ -46,6 +46,11 @@ def read_git_head(root: Path) -> str | None:
     Cost: one ~10ms subprocess. Only checkouts pay it — a sealed tree
     reads its stamp and never gets here — and it happens once per boot.
     """
+    from hermes_cli.process_identity import gateway_startup_active
+
+    if gateway_startup_active():
+        from hermes_cli.version_info import read_startup_checkout_sha
+        return read_startup_checkout_sha(root)
     git = _git_binary()
     if git is None:
         return None

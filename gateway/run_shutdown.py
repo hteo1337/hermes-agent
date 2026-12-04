@@ -1648,6 +1648,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         catch-all. Best-effort; one failing subsystem cannot block the rest.
         """
 
+        from hermes_cli.process_identity import gateway_startup_active
+        if gateway_startup_active():
+            return []
+
         def _step(label: str, fn: Callable[[], Any]) -> Any:
             return GatewayShutdownMixin._quiet_step(f"{label} ({phase}) error", fn)
 

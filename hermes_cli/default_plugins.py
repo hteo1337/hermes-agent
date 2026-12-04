@@ -319,8 +319,12 @@ def install_and_record(*, say: Callable[[str], None] = print, wait: float = 900.
 def step_install_default_plugins() -> dict:
     """Boot-bootstrap step, never blocking the start: owed (later starts re-check, without network) until a
     child reports every default settled for this revision; an owed start outside the backoff starts one."""
+    from hermes_cli.process_identity import gateway_startup_active
     from pm.environments import dependency_home_root
     from pm.plugins_state import dependency_homes
+
+    if gateway_startup_active():
+        return {"ok": True, "owed": True}
     try:
         if all(fetch_policy(home) == "denied" for home in dependency_homes()):
             return {"ok": True, "skipped": "lazy-installs-disabled"}

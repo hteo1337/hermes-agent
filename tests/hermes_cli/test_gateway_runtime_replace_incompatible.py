@@ -92,7 +92,8 @@ def test_ensure_replaces_an_incompatible_owner_of_this_home(home, monkeypatch):
     from hermes_cli import gateway_runtime_service as service, gateway_runtime_start as start
     monkeypatch.setattr(service, "discover_existing_gateway_service", lambda h, deadline: None)
     monkeypatch.setattr(start, "spawn_unmanaged_gateway",
-                        lambda h, deadline, idle_exit=False: SimpleNamespace(poll=lambda: None, pid=1))
+                        lambda h, deadline, idle_exit=False, no_supervise=False:
+                            SimpleNamespace(poll=lambda: None, pid=1))
     monkeypatch.setattr(start, "stdio_log_size", lambda h: 0)
 
     result = runtime.ensure_gateway_runtime(home, timeout=5, expected_owner=_PIN)
@@ -102,6 +103,28 @@ def test_ensure_replaces_an_incompatible_owner_of_this_home(home, monkeypatch):
     assert marker.exists()
     if os.name != "nt":
         assert stopped == [(_PIN.pid, _PIN.start_time)]
+
+
+def test_pinned_retirement_does_not_authorize_starting_an_installed_service(home, monkeypatch):
+    from hermes_cli import gateway_runtime_service as service, gateway_runtime_start as start
+
+    retired = []
+    _script(monkeypatch, [_OLDER, GatewayDiscovery("absent")])
+    monkeypatch.setattr(replace, "replace_incompatible_owner",
+                        lambda target, *, deadline, expected_owner: retired.append((target, expected_owner)))
+    monkeypatch.setattr(service, "discover_existing_gateway_service",
+                        lambda *a, **k: service.ExistingService("systemd", ("unused",), home=home))
+
+    def unexpected_start(*args, **kwargs):
+        pytest.fail("the old owner's pin does not authorize another start through the service manager")
+
+    monkeypatch.setattr(service, "start_existing_gateway_service", unexpected_start)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", unexpected_start)
+
+    result = runtime.ensure_gateway_runtime(home, timeout=0.5, expected_owner=_PIN)
+
+    assert retired == [(home, _PIN)]
+    assert result.reason_code == "service_owner_unavailable"
 
 
 def test_a_current_protocol_owner_without_session_authority_is_not_replaced(home, monkeypatch):

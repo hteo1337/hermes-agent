@@ -45,11 +45,9 @@ def tighten_lock_mode(fd: int) -> None:
         if not stat.S_ISREG(info.st_mode):
             raise PermissionError('unsafe gateway lock owner or type')
         return
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():  # windows-footgun: ok — POSIX branch
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:  # windows-footgun: ok — POSIX branch
         raise PermissionError('unsafe gateway lock owner or type')
     if stat.S_IMODE(info.st_mode) & 0o077:
-        if info.st_nlink != 1:
-            raise PermissionError('unsafe gateway lock link count')
         os.fchmod(fd, 0o600)  # windows-footgun: ok — POSIX branch
 
 
@@ -172,10 +170,15 @@ class ProfileOwnership:
         with self._mutex:
             return tuple(self._handles)
 
-    def reserve(self, homes, *, purpose: str | None = None) -> None:
+    @property
+    def reservation_fds(self) -> tuple[int, ...]:
+        with self._mutex:
+            return tuple(handle.fileno() for handle in self._handles.values())
+
+    def reserve(self, homes, *, purpose: str | None = None, pending_claim: bool = False) -> None:
         """``purpose`` marks a maintenance reservation in the lock record, so a contender can tell
         a short maintenance holder from a gateway runtime owner (:func:`live_runtime_owner`)."""
-        from gateway.status import _try_acquire_file_lock, _build_pid_record
+        from gateway.status import _try_acquire_file_lock
         with self._mutex:
             added = []
             try:
@@ -184,19 +187,19 @@ class ProfileOwnership:
                         continue
                     make_user_dir(home, mode=0o700, parents=True, exist_ok=True)
                     path = home / 'gateway.lock'
-                    fd = _open_lock(path)
+                    fd = os.open(path, _LOCK_FLAGS | os.O_NONBLOCK, 0o600) if pending_claim else _open_lock(path)
                     handle = os.fdopen(fd, 'r+', encoding='utf-8')  # windows-footgun: ok — write-only
                     try:
+                        if pending_claim:
+                            info = os.fstat(fd)
+                            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                                raise PermissionError('unsafe gateway lock type or link count')
                         if not _try_acquire_file_lock(handle) or not _still_names(path, handle.fileno()):
                             raise OwnershipConflict(f'Gateway runtime already owns profile {home}')
-                        record = {**_build_pid_record(), 'hermes_home': str(home)}
-                        if purpose:
-                            record['purpose'] = purpose
-                        handle.seek(0)
-                        handle.truncate()
-                        json.dump(record, handle)
-                        handle.flush()
-                        os.fsync(handle.fileno())
+                        if pending_claim:
+                            tighten_lock_mode(fd)
+                        else:
+                            self._publish_lock_record(home, handle, purpose=purpose)
                     except BaseException:
                         handle.close()
                         raise
@@ -208,6 +211,34 @@ class ProfileOwnership:
                 for home in reversed(added):
                     self.release(home)
                 raise
+
+    @staticmethod
+    def _publish_lock_record(home: Path, handle, *, purpose=None, generation=None) -> None:
+        from gateway.status import _build_pid_record
+
+        record = {**_build_pid_record(), 'hermes_home': str(home)}
+        if purpose:
+            record['purpose'] = purpose
+        if generation:
+            record['generation'] = generation
+        handle.seek(0)
+        handle.truncate()
+        json.dump(record, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+    def verify_claim(self) -> None:
+        with self._mutex:
+            for home, handle in self._handles.items():
+                if not _still_names(home / 'gateway.lock', handle.fileno()):
+                    raise OwnershipConflict(f'Gateway reservation inode changed for {home}')
+
+    def publish_claim(self, generation: str | None, *, home: Path | None = None) -> None:
+        with self._mutex:
+            self.verify_claim()
+            homes = self.homes if home is None else (home,)
+            for reserved in homes:
+                self._publish_lock_record(reserved, self._handles[reserved], generation=generation)
 
     def owns(self, home: Path) -> bool:
         with self._mutex:
@@ -296,20 +327,12 @@ def _conflicting_homes(homes):
     """The homes whose gateway.lock another holder has right now: each probed alone with its own open
     file description and released at once (the all-or-nothing reserve does not say which failed).
     A home freed meanwhile is simply not listed; the next reserve attempt takes it."""
-    conflicting = []
-    for home in homes:
-        probe = ProfileOwnership()
-        try:
-            probe.reserve([home])
-        except OwnershipConflict:
-            conflicting.append(home)
-        finally:
-            probe.close()
-    return conflicting
+    from gateway.status import is_gateway_runtime_lock_active
+    return [home for home in homes if is_gateway_runtime_lock_active(Path(home) / 'gateway.lock')]
 
 
 def reserve_waiting_out_transient_holders(ownership, homes, *, wait_s: float,
-                                          cancel: threading.Event | None = None) -> None:
+                                          cancel: threading.Event | None = None, pending_claim: bool = False) -> None:
     """``ownership.reserve(homes)``, retried until *wait_s* passes while every contender is
     transient: a client's lock probe (gone by the re-check), a browse reconcile, or a holder that has
     not published its record yet (flock taken, record unwritten). A positively identified live owner
@@ -326,7 +349,10 @@ def reserve_waiting_out_transient_holders(ownership, homes, *, wait_s: float,
     while not cancel.is_set():
         before = set(ownership.homes)
         try:
-            ownership.reserve(homes)
+            if pending_claim:
+                ownership.reserve(homes, pending_claim=True)
+            else:
+                ownership.reserve(homes)
         except OwnershipConflict:
             # Only the homes that actually conflict decide: a real owner on any of them refuses at
             # once, even while another home is mid-browse (multiplexer boot, all-or-nothing).

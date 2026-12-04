@@ -457,17 +457,14 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     discovery. A profile a plugin runs elsewhere is never started or
     attached to (``inaccessible``/``profile_runs_elsewhere``, the profile and plugin in ``detail``).
 
-    A successful service command or Popen is not session readiness. After an
-    owner/start request is observed this invocation never launches another.
+    Installed services are observed until an owner answers or the budget expires.
+    A detached launch is allowed only after owner and service discovery prove absence.
     ``idle_exit``: an unmanaged daemon this call starts ends itself once idle (client entrypoints:
     chat, TUI, cron/kanban/ACP clients). A gateway that is ending that way reports ``draining``
     (``idle_exit``); this call waits for it to go and starts the replacement transparently.
     """
     import time
-    from hermes_cli.gateway_runtime_service import (
-        RuntimeStartError, discover_existing_gateway_service, remaining,
-        start_existing_gateway_service,
-    )
+    from hermes_cli.gateway_runtime_service import RuntimeStartError, discover_existing_gateway_service, remaining
     from hermes_constants import get_default_hermes_root, get_process_hermes_home
 
     from hermes_cli.gateway_launchd_runtime import GatewayJob
@@ -476,6 +473,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     deadline = runway.deadline
     home = _overlay_owner_home(Path(_canonical_home(profile_home)))
     requested = False
+    installed_service = None
     child = None
     child_home, child_offset = home, 0
     waiting: dict[Path, None] = {}  # the homes whose pending start this call awaits: their owners are sampled
@@ -513,8 +511,6 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
                 time.sleep(min(0.1, remaining(deadline)))
                 continue
             if observed.state not in {"absent", "starting"}:
-                from hermes_cli.gateway_runtime_service import refresh_ready_owner_launcher
-                refresh_ready_owner_launcher(home, observed)
                 return observed
             if status is not None and observed.state == "absent":
                 # The one start this invocation requested died without leaving an owner: waiting
@@ -543,24 +539,19 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
                 # (or await) the MULTIPLEXER. A per-profile spawn here would become a second owner
                 # that blocks the multiplexer's next all-or-nothing reserve.
                 from hermes_cli.gateway_runtime_multiplex import implied_host_root, multiplexer_serves_home
-                target = multiplexer_serves_home(home) or home
-                service = discover_existing_gateway_service(target, deadline=deadline)
-                if service is None and target == home and (host := implied_host_root(home)) is not None:
-                    # Main's guard refuses a named profile a gateway of its own unless it is standalone
-                    # or already installed; with no multiplexer evidence yet, the host is still its owner.
-                    target = host
-                    service = discover_existing_gateway_service(target, deadline=deadline)
+                target = multiplexer_serves_home(home) or implied_host_root(home) or home
+                installed_service = discover_existing_gateway_service(home, deadline=deadline)
+                if installed_service is None and target != home:
+                    installed_service = discover_existing_gateway_service(target, deadline=deadline)
                 # Runtime locks settle races remaining after this second probe.
                 observed = discover_gateway_endpoint(home, timeout=remaining(deadline))
                 if observed.state != "absent":
                     waiting.update(dict.fromkeys([home] if observed.state == "starting" else []))
                     continue
-                if service is not None:
-                    start_existing_gateway_service(service, deadline=deadline)
-                else:
+                if installed_service is None:
                     from hermes_cli.gateway_runtime_start import spawn_unmanaged_gateway, stdio_log_size
                     child_home, child_offset = target, stdio_log_size(target)
-                    child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit)
+                    child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit, no_supervise=True)
                 requested = True
                 waiting[target] = None
             # Never raises: an exhausted budget gets one more sample (top of loop) before its verdict.
@@ -569,6 +560,11 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
             # within ~50 ms instead of up to 250 ms later on every cold start.
             delay = min(delay * 1.5, 0.05)
     except TimeoutError:
+        if installed_service is not None:
+            return GatewayDiscovery(
+                "inaccessible", reason_code="service_owner_unavailable",
+                detail=f"The installed {installed_service.backend} service did not publish an attachable gateway.",
+            )
         return GatewayDiscovery("starting", reason_code="deadline")
     except RuntimeStartError as exc:
         return GatewayDiscovery(exc.state, reason_code=exc.reason, detail=exc.detail)

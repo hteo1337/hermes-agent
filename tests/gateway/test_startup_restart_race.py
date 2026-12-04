@@ -373,7 +373,7 @@ async def test_failure_exit_still_stops_cron_housekeeping_and_mcp(monkeypatch):
 
     from gateway.run_bootstrap import _start_gateway_shutdown_tail
     result = await _start_gateway_shutdown_tail(
-        runner, None, cron_stop, object(), threads[0], threads[1], watcher_stop, watcher, [False])
+        runner, cron_stop, object(), threads[0], threads[1], watcher_stop, watcher, [False])
 
     assert result is False
     assert cron_stop.is_set() and watcher_stop.is_set()

@@ -78,7 +78,7 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     Desktop's ``gateway ensure``, which keeps its attached gateway for the app's lifetime).
     ``force``: a ``gateway restart --force --detach`` replacement keeps the ``--force`` its old owner
     needed (a named profile under a multiplexer), or it exits on the run-side guard.
-    ``no_supervise`` prevents a guarded replacement from redirecting to s6 start.
+    ``no_supervise`` prevents redirecting to s6 start and skips launchd job removal.
     """
     from hermes_dir_acl import TOKEN_ELEVATION_TYPE_DEFAULT, process_elevation_type, process_is_elevated
     # Only a split (UAC) token has a normal twin to lock out. With none (UAC off, the built-in
@@ -119,7 +119,7 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     logs.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":  # LAN access must outlive the app that asked for the gateway
         if job := start_gateway_job(command, env=env, cwd=root, log_path=logs / "gateway-stdio.log",
-                                    deadline=deadline):
+                                    deadline=deadline, prune_finished=not no_supervise):
             return job
     try:
         output = (logs / "gateway-stdio.log").open("ab", buffering=0)

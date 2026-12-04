@@ -115,3 +115,22 @@ def s6_redirect(home: Path) -> bool | None:
     if _s6_redirect is not None and _s6_redirect[0] == home.resolve():
         return _s6_redirect[1]
     return None
+
+
+def prepare_run_startup_policy() -> bool:
+    """Enter pre-reservation admission before run-side probes and workers."""
+    from gateway.restart import is_supervised_gateway_launch
+    from hermes_cli.process_identity import (
+        begin_gateway_startup, classify_gateway_startup, gateway_startup_active,
+    )
+
+    standalone = (sys.platform in ("darwin", "linux")
+                  and not os.environ.get("HERMES_DESKTOP_MANAGED")
+                  and not is_supervised_gateway_launch())
+    if not standalone or not deadline.startup_active():
+        if gateway_startup_active():
+            classify_gateway_startup()
+        return False
+    if not gateway_startup_active():
+        begin_gateway_startup()
+    return True

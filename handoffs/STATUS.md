@@ -1,8 +1,8 @@
 # TH1-3152 status
-
-- Revised the security-lane design on `dispatch/TH1-3152` against all six blocking findings. The lead owns the commit.
-- `DESIGN-TH1-3152.md` maps each finding to its closure rule. Ensure observes existing services, and standalone launch uses guarded startup groups and fresh socket generations.
-- Uncertain receipts require group absence before PID claim. Helper start fingerprint and SID move to diagnostics. The sealed Windows installer stays outside the POSIX guarantee.
-- Verified the branch, base ancestry, review citations and document checks. No product code or runtime suite ran during revision.
-- Base Darwin probe evidence is in `.th1-3152-scratch/`. Real socket and ensure acceptance plus Linux/WSL measurements remain pending.
-- Next: lead reviews the revised design and commits it before implementation.
+- Implemented E1–E2, S1–S4 and C1–C4 on `dispatch/TH1-3152` at `ca79b41c017`. Changes are uncommitted for the lead.
+- The Mac fallback released the MCP resource before the successor PID claim. The unmodified base held it at claim and failed the new regression on the resource flock.
+- Focused assertions passed for the ready owner and reused group, helper loss, delayed exit, service races, descriptor custody and the pinned MCP 2.3.0 transport.
+- The related run reported 849 passed, 55 failed, 2 errors and 94 skipped. See the baseline comparison in `.th1-3152-scratch/verification.md`. The sandbox denied pytest's teardown process census on both revisions.
+- Fail-closed limits include prior evidence from another boot or an incomplete reserved home set, unsupported startup installers, and legacy listener collisions. Startup reservations survive hot-unserve. Atexit leaves ownership to OS exit when listener quiescence has not been proven.
+- The sandbox denied AF_UNIX and loopback bind, Darwin boot identity and the process census. Python 3.11 dependency setup also lacked the freeze file and PyPI DNS. The fallback runs used preflight Python and an offline pinned MCP overlay.
+- Exact Mac rerun commands and the file list are in `.th1-3152-scratch/verification.md` and `.th1-3152-scratch/changed-files.txt`. Real listener, READY/ensure, launchd/Popen and Linux/WSL acceptance remain for the lead.
