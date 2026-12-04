@@ -2158,6 +2158,23 @@ def _update_preflight_handled(args) -> bool:
     return False
 
 
+def _apply_pinned_branch(args) -> None:
+    """Default ``--branch`` to ``updates.pinned_branch`` when neither --branch nor --channel is given."""
+    if getattr(args, "branch", None) or getattr(args, "channel", None):
+        return
+    try:
+        from hermes_cli.config import load_config
+
+        updates = (load_config() or {}).get("updates") or {}
+        pinned = updates.get("pinned_branch") if isinstance(updates, dict) else None
+    except Exception as exc:
+        logger.debug("pinned_branch config read failed: %s", exc)
+        return
+    if isinstance(pinned, str) and pinned.strip():
+        args.branch = pinned.strip()
+        print(f"→ Using pinned branch {args.branch} (updates.pinned_branch)")
+
+
 from hermes_cli.update_receipt import update_receipt_scope
 
 
@@ -2171,6 +2188,7 @@ def cmd_update(args):
     from hermes_cli.update_owning_install import retarget_to_owning_install
 
     retarget_to_owning_install(PROJECT_ROOT)
+    _apply_pinned_branch(args)
     if _update_preflight_handled(args):
         return
     gateway_mode = getattr(args, "gateway", False)
