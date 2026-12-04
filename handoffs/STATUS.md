@@ -1,11 +1,8 @@
-# TH1-3142 STATUS
-- Round 1 implemented on `dispatch/TH1-3142` at `4dfb38fec89`. The lead owns the commit and review.
-- Pinned ensure and explicit attach recovery share the stop helper. Linux verifies after opening a pidfd and uses it for both signals. Numeric-PID stops recheck before each signal, including Windows' fallback after a missing taskkill. The residual race is documented in gateway internals.
-- The unpinned older-runtime verdict names `hermes gateway attach --recover` and leaves the owner running. Desktop checks for stale code after either ensure path, pins the guarded restart, and polls with plain ensure.
-- Focused Python passed 11 tests (4 Linux skips). Focused Desktop passed 3 tests. The new Python and Desktop regressions failed on the starting revision. Electron type checking and `git diff --check` passed.
-- The related Python run passed 278 tests, failed 6 and skipped 53 with the existing scratch runner. The same six failures reproduced at `4dfb38fec89`. The unmodified runner could not launch tests because process enumeration was denied.
-- The related Desktop run passed 49 tests, failed 14 and skipped 1 with the same config loader and timeout as the prior sandbox run. The same 14 socket-listen failures reproduced at `4dfb38fec89`. The default config loader was blocked writing to the shared dependency directory.
-- The isolated CLI probes saw zero stops for unpinned and mismatched-pin requests, and one SIGTERM each for matching-pin ensure and `attach --recover`. Both replacement probes stopped at the shimmed service manager without starting a gateway.
-- Logs are under `.th1-3142-scratch/fix1-*.log`. The lead can run native socket and Windows/Linux kernel checks on unrestricted hosts before review and commit.
-- Round 2 keeps the original caller pin for replacement checks and the planned-stop marker. The regression failed on the original code and passed with the fix. The requested three files ran with the isolated scratch runner (119 passed, 24 skipped, 2 failures matching the baseline log). The fix is uncommitted.
-- Round 3 requires exact start-time equality outside macOS and keeps the original caller pin. The three requested files ran with the isolated scratch runner (119 passed, 25 skipped, 2 recorded baseline failures); the new one-tick pidfd regression requires Linux and skipped on macOS. Changes are uncommitted.
+# TH1-3186 status
+- Implemented on `dispatch/TH1-3186` at base `dcc1b156706`. The lead owns the commit.
+- Desktop logging retries once asynchronously after 3 seconds. Quit flushes unconfirmed writes and the current buffer using the existing synchronous rotation and append.
+- The queue retains at most 64 chunks or 4 Mi characters, with a counted oldest-drop notice. At most eight filesystem attempts can remain outstanding. An append already submitted to the OS can finish late and duplicate its recovery write.
+- Five Node writer tests and 24 Vitest checks passed, including rotation, line formatting, main-process lifecycle and Electron bundling. No live Desktop was exercised.
+- The real disk probe recovered both lines and recorded one timeout. The exact base writer stayed stuck and failed the same recovery assertion. Commands and output are in `.th1-3186-scratch/probe.txt`.
+- Full desktop typecheck passed with temporary links to cached dependencies. Both unresolved dependency error sets reproduced on the unmodified base. The temporary links were removed.
+- Take the uncommitted implementation, tests and probe evidence into lead review.

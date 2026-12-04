@@ -222,6 +222,7 @@ import { resolveDesktopUserData } from './data-paths'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
 import { formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
+import { createDesktopLogWriter } from './desktop-log-writer'
 import {
   createDesktopProfilePreferences,
   DESKTOP_PROFILE_NAME_RE,
@@ -1918,7 +1919,14 @@ const profileDeletionGate = new ProfileDeletionGate()
 const hermesLog = []
 let desktopLogBuffer = ''
 let desktopLogFlushTimer = null
-let desktopLogFlushPromise = Promise.resolve()
+const desktopLogWriter = createDesktopLogWriter({
+  file: DESKTOP_LOG_PATH,
+  writeSync: chunk => {
+    fs.mkdirSync(path.dirname(DESKTOP_LOG_PATH), { recursive: true })
+    rotateLogIfNeededSync(DESKTOP_LOG_PATH)
+    fs.appendFileSync(DESKTOP_LOG_PATH, chunk)
+  }
+})
 
 // Land a spawn failure in desktop.log.
 function logPoolSpawnFailure(label: string, error: unknown): void {
@@ -2055,64 +2063,18 @@ function rotateLogIfNeededSync(base) {
   }
 }
 
-async function rotateDesktopLogIfNeededAsync() {
-  let size
-
-  try {
-    size = (await fs.promises.stat(DESKTOP_LOG_PATH)).size
-  } catch {
-    return // No live file yet — the append (re)creates it.
-  }
-
-  for (const [op, src, dst] of planLogRotation(size, DESKTOP_LOG_PATH)) {
-    try {
-      if (op === 'rm') {
-        await fs.promises.rm(src, { force: true })
-      } else {
-        await fs.promises.rename(src, dst)
-      }
-    } catch {
-      // Best-effort — logging must never crash the shell.
-    }
-  }
-}
-
 function flushDesktopLogBufferSync() {
-  if (!desktopLogBuffer) {
-    return
-  }
-
   const chunk = desktopLogBuffer
   desktopLogBuffer = ''
-
-  try {
-    fs.mkdirSync(path.dirname(DESKTOP_LOG_PATH), { recursive: true })
-    rotateLogIfNeededSync(DESKTOP_LOG_PATH)
-    fs.appendFileSync(DESKTOP_LOG_PATH, chunk)
-  } catch {
-    // Logging must never block app startup/shutdown.
-  }
+  desktopLogWriter.flushSync(chunk)
 }
 
 function flushDesktopLogBufferAsync() {
-  if (!desktopLogBuffer) {
-    return desktopLogFlushPromise
+  if (desktopLogBuffer) {
+    const chunk = desktopLogBuffer
+    desktopLogBuffer = ''
+    desktopLogWriter.enqueue(chunk)
   }
-
-  const chunk = desktopLogBuffer
-  desktopLogBuffer = ''
-
-  desktopLogFlushPromise = desktopLogFlushPromise
-    .then(async () => {
-      await fs.promises.mkdir(path.dirname(DESKTOP_LOG_PATH), { recursive: true })
-      await rotateDesktopLogIfNeededAsync()
-      await fs.promises.appendFile(DESKTOP_LOG_PATH, chunk)
-    })
-    .catch(() => {
-      // Logging must never crash the desktop shell.
-    })
-
-  return desktopLogFlushPromise
 }
 
 function scheduleDesktopLogFlush() {
