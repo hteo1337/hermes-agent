@@ -2298,6 +2298,9 @@ DEFAULT_CONFIG = {
         # Non-empty = this host is deployed outside `hermes update` (e.g. a pinned fork branch);
         # every update surface refuses and prints this text as the deploy command.
         "managed_externally": "",
+        # Branch a bare `hermes update` uses when neither --branch nor --channel is given
+        # (e.g. a host parked on a fork base branch). Empty = channel default.
+        "pinned_branch": "",
         # Pre-update backup. quick = snapshot small critical state (pairing JSONs, cron jobs,
         # config.yaml, .env, auth.json, profile DBs) into <HERMES_HOME>/state-snapshots/, skipping
         # files >1 GiB; restore via ``/snapshot``. full = quick PLUS a ``hermes backup`` zip in
