@@ -79,6 +79,34 @@ def _steward_refusal(steward: str) -> UpdateRefusal:
     return UpdateRefusal(code=steward, message=steward_update_message(steward), update_command=command)
 
 
+MANAGED_EXTERNALLY_CODE = "managed-externally"
+
+
+def _operator_managed_refusal() -> Optional[UpdateRefusal]:
+    """Refusal when ``updates.managed_externally`` names the operator's own deploy path.
+
+    A host pinned to a fork branch by an external deploy must not be moved by
+    ``hermes update`` (CLI, dashboard or Desktop fan-out) to a channel target.
+    """
+    try:
+        from hermes_cli.config import load_config
+
+        updates = (load_config() or {}).get("updates") or {}
+        how = updates.get("managed_externally") if isinstance(updates, dict) else None
+    except Exception as exc:
+        logger.debug("managed_externally config read failed: %s", exc)
+        return None
+    if not isinstance(how, str) or not how.strip():
+        return None
+    how = how.strip()
+    message = (
+        "✗ Updates on this host are managed outside `hermes update` (updates.managed_externally).\n"
+        f"  Deploy with: {how}\n"
+        "  No update was applied; your install is unchanged."
+    )
+    return UpdateRefusal(code=MANAGED_EXTERNALLY_CODE, message=message, update_command=how)
+
+
 def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
     """Return an :class:`UpdateRefusal` when in-place update must not run.
 
@@ -87,6 +115,10 @@ def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
     """
     if is_commit_build(project_root):
         return UpdateRefusal("commit-build", COMMIT_BUILD_UPDATE_MESSAGE, "")
+
+    managed = _operator_managed_refusal()
+    if managed is not None:
+        return managed
 
     # Layer 1: baked provenance marker — authoritative when present.
     try:

@@ -61,7 +61,7 @@ _MANAGED_EXTERNALLY_MESSAGE = "Hermes updates are managed outside this dashboard
 _UPDATE_REFUSAL_ERROR_CODES = {
     "docker": "docker_update_unsupported", "image-marker": "docker_update_unsupported",
     "image-marker-invalid": "docker_update_unsupported", "apt": "apt_update_required",
-    "nix": "nix_update_unsupported",
+    "nix": "nix_update_unsupported", "managed-externally": "dashboard_update_managed_externally",
 }
 
 
