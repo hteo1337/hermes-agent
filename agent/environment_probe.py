@@ -14,6 +14,7 @@ import threading
 from typing import Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.process_identity import spawn_guarded_startup
 
 logger = logging.getLogger(__name__)
 
@@ -61,16 +62,23 @@ def _run(cmd: list[str], timeout: float = 3.0) -> tuple[int, str, str]:
     ~28 min holding ``_CACHE_LOCK``). Temp files make ``wait()`` cover only the child."""
     try:
         with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+            streams = {"stdout": out_f, "stderr": err_f, "stdin": subprocess.DEVNULL}
+            guarded = spawn_guarded_startup(cmd, **streams)
             try:
-                result = subprocess.run(
-                    cmd, stdout=out_f, stderr=err_f, timeout=timeout, check=False,
-                    # CREATE_NO_WINDOW (0 on POSIX): pythonw hosts would flash a console
-                    stdin=subprocess.DEVNULL, creationflags=windows_hide_flags())
+                if guarded is None:
+                    # CREATE_NO_WINDOW (0 on POSIX): pythonw hosts would flash a console.
+                    result = subprocess.run(
+                        cmd, **streams, timeout=timeout, check=False, creationflags=windows_hide_flags())
+                    returncode = result.returncode
+                else:
+                    returncode = guarded.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
+                if guarded is not None:
+                    guarded.cancel()
                 return -1, "", "timeout"
             out_f.seek(0)
             err_f.seek(0)
-            return (result.returncode, out_f.read().decode("utf-8", "replace").strip(),
+            return (returncode, out_f.read().decode("utf-8", "replace").strip(),
                     err_f.read().decode("utf-8", "replace").strip())
     except FileNotFoundError:
         return -1, "", "not found"
