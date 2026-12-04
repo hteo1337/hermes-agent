@@ -217,3 +217,30 @@ def test_interrupted_lock_record_publish_keeps_claimable_evidence(tmp_path, monk
         assert lock.stat().st_ino == inode
     finally:
         successor.close()
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_maintenance_lock_record_publishes_at_reserved_path(tmp_path, monkeypatch):
+    from gateway import status
+    from gateway.runtime_ownership import LOCK_RECORD_FILENAME, ProfileOwnership
+
+    home = tmp_path.resolve() / "profile"
+    home.mkdir()
+    record = home / LOCK_RECORD_FILENAME
+    record.symlink_to(tmp_path / "unused-target")
+    monkeypatch.setattr(status, "_build_pid_record", lambda: {"pid": 42})
+    replace = os.replace
+
+    def replace_in_profile(source, destination):
+        assert Path(source).parent == home
+        assert Path(destination) == record
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", replace_in_profile)
+    owner = ProfileOwnership()
+    try:
+        owner.reserve([home], purpose="maintenance")
+        assert not record.is_symlink()
+        assert status._read_gateway_lock_record(home / "gateway.lock")["purpose"] == "maintenance"
+    finally:
+        owner.close()

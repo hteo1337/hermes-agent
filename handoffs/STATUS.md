@@ -1,9 +1,7 @@
 # TH1-3152 status
-- Fixed all seven blocking review findings on `dispatch/TH1-3152` at `cf0f9408eaa`. Changes are uncommitted for the lead. The existing `tools/env_probe.py` change is preserved.
-- Ensure checks service ownership before pinned retirement, including the resolved host, and detects inactive systemd runtime definitions. Service probes accept an explicit `check` value exactly once.
-- POSIX reservation metadata publishes atomically beside the stable flock inode. Smaller multiplexers validate prior leases and group absence. Managed Linux/macOS owners use fresh socket locators, and reapers close and discard finished guardians. Design decisions are recorded in `DESIGN-TH1-3152.md`.
-- Focused assertions passed 13/13. All nine new cases failed on unmodified `cf0f9408eaa` with the tests overlaid. Pinned MCP assertions passed 9/9. Pytest teardown still hit the sandbox-denied process census.
-- Related suites via `.th1-3152-scratch/run-related.sh` reported 858 passed, 55 failed, 2 errors and 94 skipped. The prior fixed run had 849 passed with identical failure/error names and counts. The recorded upstream base had 830 passed, 56 failed, 2 errors and 94 skipped.
-- Supplemental lock consumers reported 120 passed, 6 failed and 3 skipped. All six browse-schema failures reproduced on unmodified `cf0f9408eaa`.
-- Pinned Ruff 0.15.22, `git diff --check` and `python3 scripts/check_detached_spawns.py` passed. Logs and the focused command are under `.th1-3152-scratch/review-*.txt` and `.th1-3152-scratch/run-review-focused.sh`.
-- Lead next: commit and confirm the review. Real managed socket restart and the macOS/Linux/WSL acceptance runs remain outside this sandbox. Existing malformed legacy ownership records still fail closed.
+- Fixed both follow-up review findings on `dispatch/TH1-3152` at `6313928508e`. Changes are uncommitted for the lead. The existing `tools/env_probe.py` diff is preserved.
+- Systemd discovery validates inherited `XDG_RUNTIME_DIR` before probing units and uses the current UID's runtime directory when the inherited path is unusable.
+- POSIX lock metadata is staged and fsynced in the reserved profile. The atomic rename replaces the metadata directory entry itself and keeps the flock inode stable.
+- Both new tests failed on `6313928508e` with only the tests added. The original focused run passed 13 assertions and the new run passed 2. Both runners exited 1 when the macOS sandbox denied the pytest teardown process census.
+- Pinned Ruff 0.15.22 passed on all changed Python files. `git diff --check` passed. Commands and logs are in `.th1-3152-scratch/run-review-*.sh` and `.th1-3152-scratch/review-blockers-*.txt`.
+- Lead next: commit and confirm the review. Real managed restart and macOS/Linux/WSL acceptance remain outside this run.

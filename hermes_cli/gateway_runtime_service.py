@@ -130,7 +130,8 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
     # Every Hermes entrypoint ensures the gateway, so a host with no installed unit must not
     # touch the service manager at all (a headless runner has no user bus to answer it).
     # With a unit installed anywhere, both scopes are asked: two claiming the name is a conflict.
-    user_runtime = gw._user_runtime_dir() / "systemd"
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    user_runtime = Path(xdg if xdg and gw._runtime_dir_is_ours(xdg) else f"/run/user/{os.getuid()}") / "systemd"  # windows-footgun: ok — POSIX systemd backend
     system_runtime = Path("/run/systemd")
     definitions = (
         (paths[0], user_runtime / "user" / unit, user_runtime / "transient" / unit),

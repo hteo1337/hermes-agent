@@ -974,3 +974,28 @@ def test_legacy_systemd_unit_can_only_be_reloaded_by_explicit_start(tmp_path, mo
     assert found.running and found.stale_definition == path
     service.start_existing_gateway_service(found, deadline=deadline)
     assert actions == ["daemon-reload", "restart"]
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_systemd_ignores_inaccessible_inherited_runtime_dir(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime_service as service, service_manager
+
+    home = tmp_path.resolve()
+    foreign = home / "foreign"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(foreign))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(service_manager, "_s6_running", lambda: False)
+
+    def stat_definition(path, *args, **kwargs):
+        if path == foreign or foreign in path.parents:
+            raise PermissionError(path)
+        raise FileNotFoundError(path)
+
+    def unexpected_query(*args, **kwargs):
+        pytest.fail("No systemd unit is installed")
+
+    monkeypatch.setattr(service, "_run", unexpected_query)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", stat_definition)
+        patch.setattr(Path, "lstat", stat_definition)
+        assert service._systemd(home, deadline=time.monotonic() + 2) is None

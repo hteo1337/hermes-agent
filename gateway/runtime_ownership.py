@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import stat
+import tempfile
 import threading
 import time
 from hermes_dir_acl import make_user_dir
@@ -223,9 +224,16 @@ class ProfileOwnership:
         if generation:
             record['generation'] = generation
         if os.name == 'posix':
-            from utils import atomic_json_write
-
-            atomic_json_write(home / LOCK_RECORD_FILENAME, record, mode=0o600)
+            fd, temporary = tempfile.mkstemp(dir=home, prefix=".gateway.lock.")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    stream.write(json.dumps(record))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                # Replace the directory entry itself, even if it is a symlink.
+                os.replace(temporary, home / LOCK_RECORD_FILENAME)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
             return
         handle.seek(0)
         handle.truncate()
