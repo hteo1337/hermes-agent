@@ -711,8 +711,12 @@ def step_install_default_plugins() -> dict:
     """Boot-bootstrap step, never blocking startup on the network: owed until a pass reports every default
     settled for this revision AND recorded in every allowed home for the cached catalog's default set;
     when local files cannot prove settled (e.g. cache missing/expired), spawns the detached child."""
+    from hermes_cli.process_identity import gateway_startup_active
     from pm.environments import dependency_home_root
     from pm.plugins_state import dependency_homes
+
+    if gateway_startup_active():
+        return {"ok": True, "owed": True}
     try:
         if _is_remote_config_backend():
             return {"ok": True, "skipped": "remote-config-backend"}

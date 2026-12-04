@@ -156,8 +156,9 @@ def _launchctl_supervised_pid(label: str, *, strict: bool = False, timeout: floa
     the answer. Domain-agnostic on purpose: ``launchctl print`` domain probes fail on macOS-26 per-user
     domains, which is why the invoking profile verifies through this and not ``_launchd_print_service_pid``.
     Strict probes raise on command failure unless the job is unloaded."""
+    from hermes_cli.process_identity import run_gateway_service_probe
     try:
-        result = subprocess.run(["launchctl", "list", label], check=False, timeout=timeout, **_gw()._CAPTURE_TEXT)
+        result = run_gateway_service_probe(["launchctl", "list", label], check=False, timeout=timeout, **_gw()._CAPTURE_TEXT)
     except (subprocess.TimeoutExpired, OSError):
         if strict:
             raise

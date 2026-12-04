@@ -98,12 +98,14 @@ def _remove_finished_jobs(deadline: float | None) -> None:
 
 
 def start_gateway_job(command: list[str], *, env: dict[str, str], cwd: str | Path,
-                      log_path: str | Path, deadline: float | None = None) -> GatewayJob | None:
+                      log_path: str | Path, deadline: float | None = None,
+                      prune_finished: bool = True) -> GatewayJob | None:
     """Run ``command`` as a one-off job in this user's GUI launchd domain. ``None`` when launchd
     cannot take it (no GUI session, e.g. over SSH): the caller starts it as a plain child instead.
     ``deadline`` (monotonic) bounds every launchctl call, here and in the job's ``poll()``."""
     from hermes_cli.gateway_launchd import launchd_program_arguments
-    _remove_finished_jobs(deadline)
+    if prune_finished:
+        _remove_finished_jobs(deadline)
     label = f"{LABEL_PREFIX}{uuid.uuid4().hex[:12]}"
     target = f"gui/{os.getuid()}/{label}"  # windows-footgun: ok — macOS-only module
     log_path = Path(log_path)

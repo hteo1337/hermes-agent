@@ -357,6 +357,8 @@ def register_self(purpose: str, *, project_root: Optional[Path] = None, detail: 
     pipeline can relaunch a manually-started serve with its real bind address, and ``isolated``
     so attach-first discovery skips a backend that opted out of the host singleton.
     """
+    if purpose == "gateway" and gateway_guarded_owner():
+        return False
     from hermes_constants import hermes_home_key
 
     tag = parse_spawn_tag(os.environ.get(SPAWN_ENV_VAR))
@@ -519,6 +521,13 @@ def register_child(pid: int, purpose: str, *, project_root: Optional[Path] = Non
     ``(pid, create_time)`` with THIS process as spawner, so a helper whose spawner is provably gone
     is a reapable orphan and one whose spawner is alive is never reaped.
     """
+    with _gateway_spawn_gate:
+        if gateway_guarded_owner():
+            return False
+        return _register_child(pid, purpose, project_root=project_root)
+
+
+def _register_child(pid: int, purpose: str, *, project_root: Optional[Path] = None) -> bool:
     try:
         pid = int(pid)
     except (TypeError, ValueError):
@@ -642,6 +651,8 @@ def reap_orphaned_backend_owner(
     # ponytail: a dead session's surviving backend.lock.json still shields its orphan (the lock
     # has no session liveness); clearing stale locks is a Desktop-side lifecycle job, not this rung.
     """
+    if gateway_guarded_owner():
+        return None
     try:
         pid = int(pid)
     except (TypeError, ValueError):
@@ -660,6 +671,12 @@ def reap_orphaned_backend_owner(
         return None
     if entry is None:
         return None
+    if entry.get("purpose") == "gateway" and isinstance(home := entry.get("hermes_home"), str) and home:
+        from gateway.status import _read_pid_record
+
+        record = _read_pid_record(Path(home) / "gateway.pid") or {}
+        if record.get("pid") == pid and record.get("generation") and not record.get("managed"):
+            return None
     if spawner_is_dead(entry) is not True and not (
             entry.get("spawner_pid") is None and _reparented_orphan(pid)):
         return None  # live or unprovable spawner → never touch
@@ -683,6 +700,8 @@ def reap_orphaned_mcp_helpers(*, project_root: Optional[Path] = None, kill_fn=No
     ``None``/unprovable, never a live spawner.
     """
     reaped: list[int] = []
+    if gateway_guarded_owner():
+        return reaped
     try:
         entries = ledger_entries(project_root=project_root)
     except Exception:
@@ -863,9 +882,155 @@ _SUPERVISOR_SCRIPT = Path(__file__).with_name("process_supervisor.sh")
 # Android (Termux) has no /bin/sh; its system shell is the same POSIX sh the script needs.
 _POSIX_SH = "/bin/sh" if os.path.exists("/bin/sh") else "/system/bin/sh"
 
+_gateway_spawn_gate = threading.RLock()
+_gateway_phase = "legacy"
+_gateway_guarded_factory = None
+_gateway_protected_fds = None
+_gateway_audit_registered = False
+_gateway_launch = threading.local()
+
+
+def _readonly_gateway_service_probe(binary: str, arguments: list[str]) -> bool:
+    if binary == "launchctl":
+        return len(arguments) == 2 and arguments[0] in {"list", "print"} and not arguments[1].startswith("-")
+    if binary != "systemctl":
+        return False
+    if arguments[:1] == ["--user"]:
+        arguments = arguments[1:]
+    if arguments == ["is-system-running"]:
+        return True
+    return len(arguments) == 2 and arguments[0] == "is-active" and not arguments[1].startswith("-")
+
+
+def _check_gateway_fork_exec(event, _args) -> None:
+    if _gateway_phase == "legacy":
+        return
+    if event in {"os.fork", "os.forkpty"} or event == "os.exec" and _gateway_phase != "classifying":
+        raise RuntimeError("standalone gateway reservations prohibit fork-only and in-place exec")
+    if (event in {"subprocess.Popen", "os.posix_spawn", "os.system"}
+            and _gateway_phase != "ready" and not getattr(_gateway_launch, "admitted", False)):
+        raise PermissionError("standalone startup command requires protected process admission")
+
+
+def fence_gateway_owner_descriptors() -> None:
+    """Keep reservation custody in the runtime owner from its first lock onward."""
+    global _gateway_phase
+    with _gateway_spawn_gate:
+        if _gateway_phase != "classifying":
+            raise RuntimeError("gateway descriptor custody requires pre-classification admission")
+        _gateway_phase = "reserving"
+
+
+def begin_gateway_startup() -> None:
+    """Block legacy admission before the standalone/managed classification."""
+    global _gateway_audit_registered, _gateway_phase
+    if os.name != "posix":
+        return
+    with _gateway_spawn_gate, _supervisor_lock:
+        if _gateway_phase != "legacy" or _supervised_pgids or _supervisor is not None:
+            raise RuntimeError("gateway startup requires an empty legacy process registry")
+        if not _gateway_audit_registered:
+            sys.addaudithook(_check_gateway_fork_exec)
+            _gateway_audit_registered = True
+        _gateway_phase = "classifying"
+
+
+def classify_gateway_startup(factory=None, *, protected_fds=None) -> None:
+    """Admit guarded spawn only after the standalone owner holds its reservations."""
+    global _gateway_phase, _gateway_guarded_factory, _gateway_protected_fds
+    with _gateway_spawn_gate:
+        if _gateway_phase not in {"classifying", "reserving"}:
+            return
+        _gateway_guarded_factory = factory
+        _gateway_protected_fds = protected_fds
+        _gateway_phase = "starting" if factory is not None else "legacy"
+
+
+def finish_gateway_startup(commit_ready=None) -> None:
+    """Commit the admission transition while all spawn callers share the gate."""
+    global _gateway_phase
+    with _gateway_spawn_gate:
+        if commit_ready is not None:
+            commit_ready()
+        if _gateway_phase == "starting":
+            _gateway_phase = "ready"
+
+
+def gateway_startup_active() -> bool:
+    return _gateway_phase in {"classifying", "reserving", "starting"}
+
+
+def gateway_guarded_owner() -> bool:
+    return _gateway_phase != "legacy"
+
+
+@contextmanager
+def _admitted_gateway_launch():
+    previous = getattr(_gateway_launch, "admitted", False)
+    _gateway_launch.admitted = True
+    try:
+        yield
+    finally:
+        _gateway_launch.admitted = previous
+
+
+def run_gateway_service_probe(argv: list[str], *, timeout: float | None = None, check: bool = False, **kwargs):
+    """Run one read-only OS service query without giving raw startup code exec authority."""
+    if not gateway_startup_active():
+        return subprocess.run(argv, timeout=timeout, check=check, **kwargs)
+    with _gateway_spawn_gate:
+        binary, *arguments = argv
+        if (timeout is None or not 0 < timeout <= 10 or not _readonly_gateway_service_probe(binary, arguments)
+                or set(kwargs) - {"capture_output", "text", "encoding", "errors"}):
+            raise PermissionError("standalone startup permits only bounded service observation")
+        executable = next((path for root in ("/usr/bin", "/bin")
+                           if (path := Path(root) / binary).is_file()), None)
+        if executable is None:
+            raise FileNotFoundError(binary)
+        with _admitted_gateway_launch():
+            return subprocess.run([os.fspath(executable), *arguments], timeout=timeout, check=check,
+                                  close_fds=True, stdin=subprocess.DEVNULL, **kwargs)
+
+
+def _guarded_spawn_locked(argv, popen_kwargs):
+    if _gateway_phase in {"classifying", "reserving"}:
+        raise RuntimeError("gateway startup spawn requires a classified owner and reservation")
+    if _gateway_phase != "starting":
+        return None
+    _validate_gateway_descriptors(popen_kwargs)
+    with _admitted_gateway_launch():
+        return _gateway_guarded_factory(argv, **popen_kwargs)
+
+
+def _validate_gateway_descriptors(options: dict) -> None:
+    if options.get("preexec_fn") is not None or not options.get("close_fds", True):
+        raise RuntimeError("gateway child descriptor custody requires close_fds and no pre-exec callback")
+    if _gateway_protected_fds is None:
+        return
+    passed = set(options.get("pass_fds", ()))
+    for stream in ("stdin", "stdout", "stderr"):
+        value = options.get(stream)
+        if value is not None:
+            passed.add(value if isinstance(value, int) else value.fileno())
+    stats = [os.fstat(fd) for fd in passed if fd >= 0]
+    if not stats:
+        return
+    for reserved_fd in _gateway_protected_fds():
+        reserved = os.fstat(reserved_fd)
+        if any(os.path.samestat(passed_fd, reserved) for passed_fd in stats):
+            raise RuntimeError("gateway child descriptor allowlist overlaps owner custody")
+
+
+def spawn_guarded_startup(argv, **popen_kwargs):
+    """Start through the admitted guardian, or return None for an ordinary child."""
+    with _gateway_spawn_gate:
+        return _guarded_spawn_locked(argv, popen_kwargs)
+
 
 def _spawn_supervisor():
     """Start the per-process supervisor, or None if it cannot be started."""
+    if gateway_startup_active():
+        return None
     try:
         # start_new_session=True is load-bearing: shutdown paths killpg this process's own group,
         # which would kill the supervisor before it could reap anything. close_fds keeps the write
@@ -1031,7 +1196,9 @@ def _prune_dead_supervised_pgids() -> set:
 
 def own_process_groups(pgids) -> None:
     """Make these process groups die with this process, however it dies (see layer 4 above)."""
-    _update_supervised_pgids("register", pgids)
+    with _gateway_spawn_gate:
+        if not gateway_guarded_owner():
+            _update_supervised_pgids("register", pgids)
 
 
 def release_process_groups(pgids) -> None:
@@ -1100,12 +1267,22 @@ def spawn_owned(argv, *, purpose: str, **popen_kwargs) -> subprocess.Popen:
     Windows: the child is bound to this process's owned-children kill-on-close job before it runs,
     so it and every descendant that stays in that job die the moment this process dies by any cause.
     """
-    if os.name != "posix":
-        return _spawn_owned_windows(argv, popen_kwargs)
-    proc = subprocess.Popen(argv, start_new_session=True, **popen_kwargs)
-    own_process_groups([proc.pid])
-    register_child(proc.pid, purpose)
-    return proc
+    with _gateway_spawn_gate:
+        guarded = _guarded_spawn_locked(argv, popen_kwargs)
+        if guarded is not None:
+            return guarded
+        if os.name != "posix":
+            return _spawn_owned_windows(argv, popen_kwargs)
+        if gateway_guarded_owner():
+            _validate_gateway_descriptors(popen_kwargs)
+        proc = subprocess.Popen(argv, start_new_session=True, **popen_kwargs)
+        if gateway_guarded_owner():
+            _update_supervised_pgids("register", [proc.pid])
+            _register_child(proc.pid, purpose)
+        else:
+            own_process_groups([proc.pid])
+            register_child(proc.pid, purpose)
+        return proc
 
 
 def _update_supervised_pgids(verb: str, pgids) -> None:

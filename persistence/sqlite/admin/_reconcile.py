@@ -6,7 +6,6 @@ a protected snapshot so failed DDL never leaves the store partly upgraded or esc
 surgery (:func:`repair_declarative_schema`). Neither runs while a gateway owns the store.
 """
 import contextlib
-import json
 import logging
 import os
 import re
@@ -14,7 +13,7 @@ import sqlite3
 import threading
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import hermes_constants
 
@@ -150,30 +149,6 @@ def _profile_label_for_home(home: Path | str) -> Optional[str]:
     return None
 
 
-def _read_json_file(path: Path, *, bare_pid_ok: bool = False) -> Optional[dict[str, Any]]:
-    """JSON object at ``path``, or None when absent/empty/unreadable/invalid. ``bare_pid_ok`` also
-    accepts legacy bare-integer PID files as ``{"pid": N}``."""
-    try:
-        raw = path.read_text(encoding="utf-8-sig").strip()
-    except (OSError, UnicodeDecodeError):
-        # OSError: file vanished or permission flipped between exists() and
-        # read. UnicodeDecodeError: file holds non-UTF-8 / binary garbage
-        # (a truncated or clobbered status file). Either way it's unusable.
-        return None
-    if not raw:
-        return None
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        payload = None
-        if bare_pid_ok:
-            with contextlib.suppress(ValueError):
-                payload = int(raw)
-    if bare_pid_ok and isinstance(payload, int):
-        return {"pid": payload}
-    return payload if isinstance(payload, dict) else None
-
-
 def _repair_command(home: Path) -> str:
     """The `hermes sessions repair` invocation that targets *home* (no time limit, additive only)."""
     label = _profile_label_for_home(home)
@@ -195,7 +170,9 @@ def _owning_gateway_restart(home: Path) -> str:
     """Restart command for the gateway that holds *home*'s lock. A multiplexer launched from another
     home (usually the default) records that home in ``hermes_home``; `hermes -p <named> gateway
     restart` is refused there ("Manage the host gateway instead"), so name the owner's own command."""
-    record = _read_json_file(canonical_home(home) / 'gateway.lock', bare_pid_ok=True) or {}
+    from gateway.status import _read_gateway_lock_record
+
+    record = _read_gateway_lock_record(canonical_home(home) / 'gateway.lock') or {}
     owner_home = record.get('hermes_home')
     if isinstance(owner_home, str) and owner_home and canonical_home(Path(owner_home)) != canonical_home(home):
         return _owner_remedy(Path(owner_home))[1]

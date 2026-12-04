@@ -6,7 +6,7 @@ import asyncio
 import os
 import time
 from typing import Dict, Optional
-from hermes_cli.process_identity import is_owner_death_supervisor, release_process_groups
+from hermes_cli.process_identity import gateway_guarded_owner, is_owner_death_supervisor, release_process_groups
 from tools.mcp.common import _core
 from tools.mcp import loop as _loop
 
@@ -368,6 +368,8 @@ def _kill_orphaned_mcp_children(include_active: bool = False, server_name: Optio
     untouched; ``include_active=True`` also kills every ``_stdio_pids`` entry and is only for
     final shutdown after the MCP loop has stopped. ``server_name`` limits the sweep to one
     server (stdio reconnects cleaning up their old transport)."""
+    if gateway_guarded_owner():
+        return
     import signal as _signal
     pids, pgids, starts = _take_reapable_pids(include_active, server_name)
     if not pids:  # skip the 2s sleep every MCP-free shutdown would otherwise pay

@@ -126,19 +126,25 @@ def gateway_holder(tmp_path_factory):
     _stop(proc, holder)
 
 
+def _lock_metadata(home):
+    from gateway.runtime_ownership import LOCK_RECORD_FILENAME
+
+    return home / (LOCK_RECORD_FILENAME if os.name == "posix" else "gateway.lock")
+
+
 @pytest.fixture
 def home(gateway_holder, monkeypatch):
     """The holder's home; the identity files each test mutates are restored afterwards."""
     home, _pid = gateway_holder
     monkeypatch.setenv("HERMES_HOME", str(home))
     pid_bytes = (home / "gateway.pid").read_bytes()
-    lock_bytes = (home / "gateway.lock").read_bytes()
+    lock_bytes = _lock_metadata(home).read_bytes()
     yield home
     (home / "gateway.pid").write_bytes(pid_bytes)
     # The holder's lock is one byte at a far offset (Windows) or advisory (POSIX), so the record
     # stays writable. Overwriting without truncating is safe: a leftover tail is the spaces a
     # test wrote, which the record reader strips.
-    with open(home / "gateway.lock", "r+b") as handle:
+    with _lock_metadata(home).open("r+b") as handle:
         handle.write(lock_bytes)
 
 
@@ -215,7 +221,7 @@ class TestStrictIdentityWithLiveLock:
 
     def test_garbled_lock_record_without_pid_file_still_aborts(self, home):
         (home / "gateway.pid").unlink()
-        with open(home / "gateway.lock", "r+b") as handle:
+        with _lock_metadata(home).open("r+b") as handle:
             handle.write(b"not a record" + b" " * 100)
 
         with pytest.raises(RuntimeError, match="malformed"):

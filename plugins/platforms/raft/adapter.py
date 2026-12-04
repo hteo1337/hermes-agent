@@ -404,7 +404,7 @@ class RaftAdapter(BasePlatformAdapter):
             logger.warning("[raft] Bridge process killed after timeout (pid=%d)", proc.pid)
         except Exception:
             logger.exception("[raft] Error stopping bridge")
-        if proc.poll() is not None:
+        if not callable(getattr(type(proc), "cancel", None)) and proc.poll() is not None:
             # Stopped by us; a bridge we failed to stop stays covered by the owner-death supervisor.
             # timeout=0: disconnect() runs this on the event loop, which must not sleep on a child
             # the TERM to the leader alone left in its group.

@@ -1191,7 +1191,9 @@ class GatewayStartupMixin:
         with _log_suppressed(logging.WARNING, "plugin re-wire subscription failed", exc_info=True):
             from hermes_cli.plugins import get_plugin_manager
             self._subscribe_plugin_rewire(get_plugin_manager())
-        self.hooks.discover_and_load()
+        from hermes_cli.process_identity import gateway_startup_active
+        if not gateway_startup_active():
+            self.hooks.discover_and_load()
         # Recover background processes from checkpoint (crash recovery). ``_checkpoint_path`` is
         # scope-relative, so a served secondary's turn wrote ITS home's processes.json; recover each
         # served profile's file under its scope or those processes are never re-adopted. The pass
@@ -1516,6 +1518,12 @@ class GatewayStartupMixin:
         )
         return False
 
+    async def _emit_gateway_startup_hook(self) -> None:
+        hook_count = len(self.hooks.loaded_hooks)
+        if hook_count:
+            logger.info("%s hook(s) loaded", hook_count)
+        await self.hooks.emit("gateway:startup", {"platforms": [p.value for p in self.adapters]})
+
     async def _start_post_connect_services(self, connected_count: int) -> None:
         """Room worker, heartbeat, gateway:startup hook, channel directory, /update notice."""
         from gateway.run import _hermes_home
@@ -1531,10 +1539,9 @@ class GatewayStartupMixin:
         from gateway.run_heartbeat_restore import restore_heartbeat_watches
         self._start_heartbeat_poller()  # Keep retrying even when the first scan is empty.
         await restore_heartbeat_watches(self)
-        hook_count = len(self.hooks.loaded_hooks)
-        if hook_count:
-            logger.info("%s hook(s) loaded", hook_count)
-        await self.hooks.emit("gateway:startup", {"platforms": [p.value for p in self.adapters]})
+        from hermes_cli.process_identity import gateway_startup_active
+        if not gateway_startup_active():
+            await self._emit_gateway_startup_hook()
         if connected_count > 0:
             logger.info("Gateway running with %s platform(s)", connected_count)
         # Initial channel directory for send_message name resolution

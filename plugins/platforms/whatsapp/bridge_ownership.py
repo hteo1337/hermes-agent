@@ -102,7 +102,7 @@ def check_secondary_ownership(session: Path, port: int) -> str:
     if port_is_free(port):
         return "free"
     from .adapter import _bridge_pid_is_ours, _read_bridge_pidfile
-    pid, recorded_start, recorded_port = _read_bridge_pidfile(session)
+    pid, recorded_start, recorded_port, _ = _read_bridge_pidfile(session)
     if pid is not None and recorded_port == port and _bridge_pid_is_ours(pid, recorded_start):
         return "ours"
     raise ValueError(f"Bridge port {port} is bound by a process this profile does not own")

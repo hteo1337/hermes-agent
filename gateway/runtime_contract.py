@@ -31,6 +31,6 @@ def next_start_action(observation: RuntimeObservation) -> str:
         return actions[observation.state]
     if observation.state != "absent":
         raise ValueError("unknown runtime state")
-    if observation.service_may_start:
+    if observation.installed_service or observation.service_may_start:
         return "wait-service"
-    return "start-service" if observation.installed_service else "spawn-unmanaged"
+    return "spawn-unmanaged"

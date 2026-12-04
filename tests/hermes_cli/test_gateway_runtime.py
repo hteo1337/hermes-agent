@@ -113,7 +113,7 @@ def test_start_decisions_do_not_turn_uncertainty_into_another_owner():
         (RuntimeObservation("inaccessible"), "reject-access"),
         (RuntimeObservation("conflict"), "reject-conflict"),
         (RuntimeObservation("absent"), "spawn-unmanaged"),
-        (RuntimeObservation("absent", installed_service=True), "start-service"),
+        (RuntimeObservation("absent", installed_service=True), "wait-service"),
         (RuntimeObservation("absent", service_may_start=True), "wait-service"),
         (RuntimeObservation("ready", update_paused=True), "wait-update"),
     ]

@@ -1071,8 +1071,10 @@ def recover(argv: list[str] | None = None) -> None:
     """Start-of-run recovery: resume every orphaned pause. Never raises."""
     from hermes_cli._parser import command_argv
     command = command_argv(list(sys.argv[1:] if argv is None else argv))
-    if command[:1] == ["update"] or command[:2] == ["gateway", "run"]:
-        return  # the update adopts it itself; a booting gateway must not block on its siblings
+    from hermes_startup_deadline import gateway_entry
+    if (command[:1] == ["update"] or (command[:1] == ["gateway"] and command[1:2] in (["ensure"], ["attach"]))
+            or gateway_entry(command) == "run"):
+        return  # Ensure and its contender cannot acquire independent service-manager authority.
     try:
         retire_redundant()
         for src, _body in orphans():

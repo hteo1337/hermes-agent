@@ -275,7 +275,10 @@ def _hard_exit(exit_code: int) -> None:
     own process group and would outlive the gateway, reparented to init."""
     # Only if already imported: a first import on a thrashing host could stall the kill, and a
     # process that never imported it has no foreground children to reap.
+    identity = sys.modules.get("hermes_cli.process_identity")
     base = sys.modules.get("terminal_backends.environment")
+    if identity is not None and identity.gateway_guarded_owner():
+        base = None
     if base is not None:
         with contextlib.suppress(Exception):
             base.kill_live_foreground_processes(now=True)
@@ -487,15 +490,6 @@ def arm_shutdown_watchdog(
         for stream in (sys.stdout, sys.stderr):
             with contextlib.suppress(Exception):
                 stream.flush()
-        # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-        # (never strand locks), then drain the log queue so logger.critical lands before os._exit.
-        with contextlib.suppress(Exception):
-            # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-            # (locks must never be stranded), then drain the async log queue so the logger.critical above
-            # actually reaches the file before os._exit bypasses atexit. (#66892)
-            from gateway.status import remove_pid_file, release_gateway_runtime_lock
-            remove_pid_file()
-            release_gateway_runtime_lock()
         _drain_log_queue_quietly()
         _mark_exited_quietly(exit_code, "shutdown_watchdog")
         _hard_exit(exit_code)

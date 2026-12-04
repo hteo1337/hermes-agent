@@ -476,6 +476,7 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         # fail in-flight calls FAST when the child dies instead of waiting out the full tool timeout
         # (#81995).
         self._stdio_child_pids: set[int] = set()
+        self._stdio_process = None
         self._auth_type: str = ""
         self._refresh_lock = asyncio.Lock()
         # A stdio session is one JSON-RPC stream (a concurrent list_tools can wedge a tool

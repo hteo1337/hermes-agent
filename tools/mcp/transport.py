@@ -4,17 +4,22 @@ protocol negotiation and initial tool discovery. Split from tools/mcp/client.py.
 
 import logging
 import asyncio
+import codecs
 import os
+import subprocess
 import urllib.parse
 import urllib.request
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, suppress
 from typing import Dict, Optional, Set
 from utils import normalize_proxy_url
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
 from tools.mcp.errors import _MCP_HTTP_MAX_BODY_BYTES, NonMcpEndpointError, McpCredentialsRejectedError, _apply_identity_header, _credentials_rejected_error, _describe_http_failure, _handshake_answered_with_unsupported_version, _handshake_rejected_as_modern, _is_streamable_http_rejection, _make_http_rejection_recorder, _make_mcp_body_cap_transport, _make_redirect_header_stripper, _resolve_client_cert, _unwrap_exception_group
 from tools.mcp.lifecycle import _filter_mcp_children, _leader_start_time, _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes
-from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
+from hermes_cli.process_identity import (
+    gateway_guarded_owner, own_process_groups, register_child, release_process_groups,
+    spawn_guarded_startup, spawn_owned,
+)
 from tools.mcp.common import _core
 from tools.mcp.node_abi import node_abi_error
 from tools.mcp import config as _config
@@ -27,6 +32,98 @@ logger = logging.getLogger("tools.mcp.client")
 _PROBE_INITIALIZE_BODY = (  # JSON-RPC ``initialize`` body for the content-type preflight POST
     '{"jsonrpc":"2.0","id":"_probe","method":"initialize","params":{"protocolVersion":"2025-03-26",'
     '"capabilities":{},"clientInfo":{"name":"hermes-probe","version":"0.1"}}}')
+
+
+async def _read_stdio_messages(reader, inbound, params) -> None:
+    from mcp import types
+    from mcp.shared.message import SessionMessage
+
+    adapter = getattr(types, "jsonrpc_message_adapter", None)
+    decoder = codecs.getincrementaldecoder(params.encoding)(errors=params.encoding_error_handler)
+    remainder = ""
+    async with inbound:
+        while chunk := await reader.read(65536):
+            *lines, remainder = (remainder + decoder.decode(chunk)).split("\n")
+            for line in lines:
+                try:
+                    if adapter is None:  # MCP SDK 1.x
+                        message = types.JSONRPCMessage.model_validate_json(line)
+                    else:
+                        message = adapter.validate_json(line, by_name=False)
+                except ValueError as exc:
+                    await inbound.send(exc)
+                    continue
+                await inbound.send(SessionMessage(message))
+
+
+async def _write_stdio_messages(writer, outbound, params) -> None:
+    from mcp import types
+
+    dump_options = ({"exclude_unset": True} if hasattr(types, "jsonrpc_message_adapter")
+                    else {"exclude_none": True})
+    with suppress(BrokenPipeError, ConnectionResetError):
+        async with outbound:
+            async for message in outbound:
+                data = message.message.model_dump_json(by_alias=True, **dump_options) + "\n"
+                writer.write(data.encode(params.encoding, errors=params.encoding_error_handler))
+                await writer.drain()
+
+
+@asynccontextmanager
+async def _explicit_stdio_client(proc, params):
+    """Pump the SDK's newline-delimited messages through an already-owned process."""
+    import anyio
+
+    inbound, read_stream = anyio.create_memory_object_stream(0)
+    write_stream, outbound = anyio.create_memory_object_stream(0)
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    writer_protocol = asyncio.streams.FlowControlMixin(loop=loop)
+    try:
+        with ExitStack() as stack:
+            read_transport, _ = await loop.connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(reader), proc.stdout)
+            stack.callback(read_transport.close)
+            write_transport, _ = await loop.connect_write_pipe(lambda: writer_protocol, proc.stdin)
+            stack.callback(write_transport.close)
+            writer = asyncio.StreamWriter(write_transport, writer_protocol, None, loop)
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(_read_stdio_messages, reader, inbound, params)
+                tasks.start_soon(_write_stdio_messages, writer, outbound, params)
+                try:
+                    async with read_stream, write_stream:
+                        yield read_stream, write_stream
+                finally:
+                    tasks.cancel_scope.cancel()
+    finally:
+        proc.stdin.close()
+        proc.stdout.close()
+        cancel = getattr(proc, "cancel", None)
+        if cancel is not None:
+            cancel()
+        else:
+            proc.terminate()  # Positive Popen handle from the post-READY spawn.
+        with anyio.CancelScope(shield=True):
+            try:
+                await asyncio.to_thread(proc.wait, 2.0)
+            except subprocess.TimeoutExpired:
+                if cancel is None:
+                    proc.kill()
+                    await asyncio.to_thread(proc.wait)
+
+
+def _open_owned_stdio(params, errlog):
+    from mcp.client.stdio import get_default_environment
+
+    argv = [params.command, *params.args]
+    streams = dict(
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog, cwd=params.cwd,
+        env=get_default_environment() | (params.env or {}), bufsize=0,
+    )
+    proc = spawn_guarded_startup(argv, **streams)
+    if proc is None:
+        proc = spawn_owned(argv, purpose="mcp-helper", **streams)
+    return proc
 
 
 def _content_type_base(resp) -> str:
@@ -374,6 +471,38 @@ class MCPServerTransportMixin:
                     _stdio_starttimes.pop(pid, None)
         release_process_groups(released_pgids)
 
+    @asynccontextmanager
+    async def _stdio_transport(self, params, errlog):
+        if gateway_guarded_owner():
+            proc = _open_owned_stdio(params, errlog)
+            self._stdio_process = proc
+            try:
+                async with _explicit_stdio_client(proc, params) as streams:
+                    yield streams
+            finally:
+                self._stdio_process = None
+            return
+
+        # Windows uses a kill-on-close job to cover the SDK's subprocess and its descendants.
+        try:
+            from hermes_cli.process_identity import attach_self_to_kill_on_close_job
+            attach_self_to_kill_on_close_job()
+        except Exception:
+            logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
+        await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
+        pids_before = _lifecycle._snapshot_child_pids()
+        new_pids: set = set()
+        try:
+            async with _core.stdio_client(params, errlog=errlog) as streams:
+                new_pids = _filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
+                if new_pids:
+                    self._track_spawned_children(new_pids)
+                self._stdio_child_pids = set(new_pids)
+                yield streams
+        finally:
+            if new_pids:
+                self._release_spawned_children(new_pids)
+
     async def _run_stdio(self, config: dict):
         """Run the server using stdio transport."""
         from tools.context import require_host_feature
@@ -396,41 +525,11 @@ class MCPServerTransportMixin:
             command=command, args=args, env=safe_env or None, cwd=stdio_cwd,
             # Windows pipes can split non-UTF-8 bytes at chunk boundaries; substitute, don't raise.
             encoding_error_handler="replace")
-        # Windows has no POSIX parent-death supervisor / killpg safety net (#61059): when this
-        # process dies ungracefully (crash, force-quit), the stdio child trees — npx.cmd →
-        # node.exe — survive as orphans with ParentId=null and pile up across restarts. Attaching
-        # THIS process to a KILL_ON_JOB_CLOSE job before the spawn makes every child (and
-        # grandchild) created after it die with the parent at the kernel level, so no orphan can
-        # outlive us. Idempotent; BREAKAWAY_OK keeps deliberate breakaway children escaping.
-        # Self-guards: a cheap no-op returning False on non-Windows.
-        try:
-            from hermes_cli.process_identity import attach_self_to_kill_on_close_job
-            attach_self_to_kill_on_close_job()
-        except Exception:
-            logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
-        # Reap orphans of prior attempts first (else retries pile up zombie pairs); unscoped on purpose;
-        # off-loop because the reaper blocks up to 2s.
-        await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
-        pids_before = _lifecycle._snapshot_child_pids()  # so the new child can be identified after spawn
-        # Reap any orphaned subprocesses from prior failed connection attempts before spawning a new one.
-        # Without this, each retry in the run() reconnect loop spawns a fresh process pair while the
-        # previous failed pair lingers — leading to rapid zombie accumulation (see #57355, #57228). The
-        # unscoped sweep also opportunistically reaps orphans left by *other* servers that never reconnect;
-        # per-server filtering via ``server_name`` remains available for scoped call sites. Run in a worker
-        # thread: the reaper blocks up to 2s (SIGTERM → wait → SIGKILL) when orphans exist, which would
-        # otherwise stall the shared MCP event loop.
-        new_pids: set = set()
         # Subprocess stderr goes to ~/.hermes/logs/mcp-stderr.log so banners can't corrupt the TUI.
         _config._write_stderr_log_header(self.name)
         stderr = _config._StderrTee(_config._get_mcp_stderr_log())
         try:
-            async with _core.stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
-                # New PIDs for force-kill cleanup, minus non-MCP children (slash_worker, LSP) racing
-                # into the window: they share the TUI's pgid — leaking them would killpg() the TUI.
-                new_pids = _filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
-                if new_pids:
-                    self._track_spawned_children(new_pids)
-                self._stdio_child_pids = set(new_pids)  # so in-flight calls fail fast when the child dies
+            async with self._stdio_transport(server_params, stderr.sink) as (read_stream, write_stream):
                 async with _core.ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
                     # Bound the handshake here (``connect_timeout`` only bounds the caller's ``.result()``):
                     # a server that never answers ``initialize`` would leak child + pipes per retry until EMFILE.
@@ -444,8 +543,6 @@ class MCPServerTransportMixin:
             raise
         finally:  # clean exit, exceptions AND cancellation
             stderr.close(timeout=0)
-            if new_pids:
-                self._release_spawned_children(new_pids)
 
     # ------------------------------------------------------------------- HTTP
 

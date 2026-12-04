@@ -1407,8 +1407,10 @@ def _launchd_print_service_pid(domain: str, label: str, *, timeout: float = 5) -
     ``TimeoutExpired`` propagates — fleet-restart callers own per-label failure accounting (a wedged
     launchctl call must be reported, not read as "unloaded").
     """
+    from hermes_cli.process_identity import run_gateway_service_probe
     try:
-        result = subprocess.run(["launchctl", "print", f"{domain}/{label}"], timeout=timeout, **_CAPTURE_TEXT, check=False)
+        result = run_gateway_service_probe(
+            ["launchctl", "print", f"{domain}/{label}"], timeout=timeout, **_CAPTURE_TEXT, check=False)
     except FileNotFoundError:
         return (False, None)
     if result.returncode != 0:
@@ -1419,7 +1421,8 @@ def _launchd_print_service_pid(domain: str, label: str, *, timeout: float = 5) -
 def _launchd_service_registered(label: str, *, timeout: int = 5) -> bool:
     """True when launchd knows ``label`` (``launchctl list`` exit 0). Domain-agnostic, so still true on
     macOS 26+ hosts whose per-user domains reject management. FileNotFoundError/TimeoutExpired propagate."""
-    result = subprocess.run(["launchctl", "list", label], timeout=timeout, **_CAPTURE_TEXT, check=False)
+    from hermes_cli.process_identity import run_gateway_service_probe
+    result = run_gateway_service_probe(["launchctl", "list", label], timeout=timeout, **_CAPTURE_TEXT, check=False)
     return result.returncode == 0
 
 
@@ -2448,8 +2451,12 @@ def _systemctl_cmd(system: bool = False) -> list[str]:
 def _run_systemctl(args: list[str], *, system: bool = False, **kwargs) -> subprocess.CompletedProcess:
     """Run systemctl; raise RuntimeError (not raw FileNotFoundError) if missing, for callers bypassing
     ``supports_systemd_services()``."""
+    from hermes_cli.process_identity import gateway_startup_active, run_gateway_service_probe
     try:
-        return subprocess.run(_systemctl_cmd(system) + args, **kwargs)  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
+        argv = _systemctl_cmd(system) + args
+        if gateway_startup_active():
+            return run_gateway_service_probe(argv, **kwargs)
+        return subprocess.run(argv, **kwargs)  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs
     except FileNotFoundError:
         from hermes_cli.gateway_command_errors import SystemctlUnavailableError
         raise SystemctlUnavailableError() from None
@@ -4312,7 +4319,7 @@ def _guard_existing_gateway_process_conflict(replace: bool = False) -> None:
         return
     try:
         from gateway.status import get_running_pid
-        pid = get_running_pid()
+        pid = get_running_pid(cleanup_stale=False)
     except Exception:
         logger.debug("Existing-gateway process probe failed", exc_info=True)
         return
@@ -4484,9 +4491,10 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
     kill an existing instance first (avoids systemd restart loops); force: skip the supervised guard;
     idle_exit: a client auto-started this unsupervised gateway, so it exits once idle
     (``gateway.unmanaged_idle_exit_seconds``)."""
-    from hermes_cli.gateway_startup_deadline import configure
+    from hermes_cli.gateway_startup_deadline import configure, prepare_run_startup_policy
 
     configure()
+    standalone_startup = prepare_run_startup_policy()
     _guard_official_docker_root_gateway()
     _attach_to_host_gateway_or_guard(force=force, replace=replace)
     _guard_supervised_gateway_conflict(force=force)
@@ -4512,7 +4520,7 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
 
     # Refresh the systemd unit on every boot so restart settings stay current even after an
     # exit-code-75 respawn (stale-code or /restart), which bypasses `hermes gateway restart`.
-    if supports_systemd_services():
+    if not standalone_startup and supports_systemd_services():
         try:
             refresh_systemd_unit_if_needed(system=False)
         except Exception:

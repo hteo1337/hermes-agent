@@ -519,6 +519,8 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
     """
     from pm.user_facing import _sealed_dirs, applies
 
+    # This installer writes a shared prefix outside a stdio transport's lifecycle.
+    # Only the sealed Windows path may reach it; POSIX cache misses run inside stdio.
     if not applies() or not isinstance(args, list):
         return None
     npm_dirs = {os.path.normcase(d): d for d in _sealed_dirs("npm")}

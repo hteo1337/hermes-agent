@@ -618,13 +618,13 @@ class S6ServiceManager:
         self._run_svc("-u", "start", name)
         _write_gateway_desired_state(name, "running")
 
-    def _svstat_fields(self, name: str, *fields: str) -> list[str] | None:
+    def _svstat_fields(self, name: str, *fields: str, timeout: float = 5) -> list[str] | None:
         """``s6-svstat -o <fields>`` values for ``name``, or None on a nonzero rc or a count mismatch.
 
         Never parse the human status line: s6 2.15 prints ``up (pid N pgid N) Ss``, which the old
         ``(pid N)`` regex never matched, so the planned-stop marker was silently skipped.
         """
-        result = self._s6("s6-svstat", "-o", ",".join(fields), str(self.scandir / name))
+        result = self._s6("s6-svstat", "-o", ",".join(fields), str(self.scandir / name), timeout=timeout)
         if result.returncode != 0:
             return None
         values = result.stdout.split()
@@ -659,8 +659,8 @@ class S6ServiceManager:
         self._run_svc("-t", "restart", name)
         _write_gateway_desired_state(name, "running")
 
-    def is_running(self, name: str) -> bool:
-        values = self._svstat_fields(name, "up")
+    def is_running(self, name: str, *, timeout: float = 5) -> bool:
+        values = self._svstat_fields(name, "up", timeout=timeout)
         return values == ["true"]
 
     # -- runtime registration ---------------------------------------------

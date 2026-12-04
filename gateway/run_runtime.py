@@ -17,6 +17,7 @@ import logging
 from pathlib import Path
 import sys
 import threading
+import time
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -238,11 +239,38 @@ def reserve_profile_home(runner, name, home, cancel=None):
     from gateway.run_bootstrap import _browse_reconcile_reserve_wait_s
     from gateway.runtime_ownership import process_ownership, reserve_waiting_out_transient_holders
     home = Path(home).resolve()
-    reserve_waiting_out_transient_holders(process_ownership, [home], wait_s=_browse_reconcile_reserve_wait_s(),
-                                          cancel=cancel)
+    wait_s = _browse_reconcile_reserve_wait_s()
+    generation = getattr(runner, '_startup_guardian_generation', None)
+    if generation and not process_ownership.owns(home):
+        _claim_hot_profile_home(home, generation, wait_s, cancel)
+    else:
+        reserve_waiting_out_transient_holders(process_ownership, [home], wait_s=wait_s, cancel=cancel)
     reserved = getattr(runner.config, '_runtime_profile_homes', None)
     if reserved is not None and all(Path(h).resolve() != home for _n, h in reserved):
         runner.config._runtime_profile_homes = (*reserved, (name, home))
+
+
+def _claim_hot_profile_home(home, generation, wait_s, cancel):
+    from gateway.runtime_claim import remove_stale_pids, snapshot_claim
+    from gateway.runtime_ownership import (
+        ReservationCancelled, process_ownership, reserve_waiting_out_transient_holders,
+    )
+    from gateway.startup_guardian import cleared_startup_leases
+
+    deadline = time.monotonic() + wait_s
+    reserve_waiting_out_transient_holders(
+        process_ownership, [home], wait_s=wait_s, cancel=cancel, pending_claim=True)
+    try:
+        stale = snapshot_claim([home])
+        with cleared_startup_leases([home], deadline=deadline):
+            if cancel is not None and cancel.is_set():
+                raise ReservationCancelled(f'Reservation of {home} cancelled')
+            process_ownership.verify_claim()
+            remove_stale_pids(stale)
+            process_ownership.publish_claim(generation, home=home)
+    except BaseException:
+        process_ownership.release(home)
+        raise
 
 
 async def reserve_profile_home_in_worker(runner, name, home):
@@ -276,7 +304,9 @@ def release_profile_home(runner, home):
     if registry is not None and registry.for_home(home) is not None:
         raise RuntimeError('Profile authority must retire before ownership is released')
     _withdraw_profile_home(runner, home)
-    process_ownership.release(home)
+    # The generation receipt still covers this startup reservation until owner exit.
+    if home not in getattr(runner, '_startup_guarded_homes', ()):
+        process_ownership.release(home)
 
 
 def _withdraw_profile_home(runner, home):
@@ -701,10 +731,16 @@ def publish_gateway_runtime_ready(runner):
     if not readiness_eligible():
         raise RuntimeError('gateway startup expired before notification')
     require_ready_notification()
-    if not commit_ready():
-        raise RuntimeError('gateway startup expired before publication')
-    descriptor.update(state='ready', capabilities=[
-        'session-authority-v1', 'durable-admission-v1', 'event-replay-v1'])
+    from hermes_cli.process_identity import finish_gateway_startup
+
+    def commit():
+        if not commit_ready():
+            raise RuntimeError('gateway startup expired before publication')
+
+        descriptor.update(state='ready', capabilities=[
+            'session-authority-v1', 'durable-admission-v1', 'event-replay-v1'])
+
+    finish_gateway_startup(commit)
 
     log_ready()
     from gateway.session_hosted_service import start_ready_hosted_services

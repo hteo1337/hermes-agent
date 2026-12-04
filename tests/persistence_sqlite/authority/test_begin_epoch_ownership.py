@@ -108,6 +108,7 @@ def test_our_released_reservations_record_does_not_grant_the_bump(backend, scope
     """A record naming this process outlives our release: a foreign holder that took the flock since but has not
     rewritten it yet must still fence the bump."""
     from gateway.runtime_ownership import ProfileOwnership
+    from gateway.status import _read_gateway_lock_record
 
     store = backend.open(scope_a)
     path = store_for(scope_a)
@@ -115,7 +116,7 @@ def test_our_released_reservations_record_does_not_grant_the_bump(backend, scope
     try:
         epoch = store.runtime.begin_epoch(instance_id="owner")
         ownership.reserve([path.parent])
-        ours = (path.parent / "gateway.lock").read_text(encoding="utf-8")
+        ours = json.dumps(_read_gateway_lock_record(path.parent / "gateway.lock"))
         ownership.release(path.parent)
         hold_profile(path.parent)
         (path.parent / "gateway.lock").write_text(ours, encoding="utf-8")  # the holder has not published
