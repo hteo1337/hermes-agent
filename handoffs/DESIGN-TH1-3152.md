@@ -21,6 +21,18 @@ The Darwin base probe used the real SDK spawn and SIGALRM, with a file flock as 
 and a stub control listener. It reproduced a resource held past successor PID claim. See
 `.th1-3152-scratch/MEASUREMENT.md`. Production socket, READY and ensure behavior still need testing.
 
+### Review decisions
+
+- **C1** · Publish POSIX reservation metadata atomically to a private `gateway.lock.json` beside
+  the stable flock inode. Read legacy inode metadata for older writers and retain strict claim
+  validation of both sources.
+- **C2** · A smaller successor may read a referenced former generation's anchor outside its new
+  reservation set. The former owner must be gone and the successor must acquire every old lease
+  and prove group absence. Only the newly reserved homes may receive new publications.
+- **C3** · Use the generation locator for managed Linux and macOS launches too. Their PID record
+  marks them as managed so existing child lifecycle rules still apply. Legacy fixed paths remain
+  untouched.
+
 ## Ensure authority
 
 **E1 · Service requests.** Ensure may discover an installed service and attach or wait for its
@@ -137,7 +149,7 @@ receipts and report retryable cleanup pending. A later contender repeats the sam
 Cut automatic recovery when an orphan survives helper loss or the recorded number is reused
 throughout the budget. The successor never delivers TERM or KILL to resolve either case.
 
-**C3 · Socket and pointer.** For the new standalone generation use a fresh mode-0700 socket
+**C3 · Socket and pointer.** For a new Linux or macOS generation use a fresh mode-0700 socket
 directory at a short trusted path and a generation-specific locator in the reserved home.
 Publish the generation in the exclusive PID record and make new clients resolve only that
 generation's locator when the record is present. A missing locator for a live owner under its held reservation

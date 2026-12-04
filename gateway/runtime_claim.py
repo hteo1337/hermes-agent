@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import stat
 
-from gateway.runtime_ownership import OwnershipConflict, canonical_home, _same_inode
+from gateway.runtime_ownership import LOCK_RECORD_FILENAME, OwnershipConflict, canonical_home, _same_inode
 
 
 def _read_record(path: Path) -> tuple[dict | None, os.stat_result | None]:
@@ -19,7 +19,7 @@ def _read_record(path: Path) -> tuple[dict | None, os.stat_result | None]:
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or (path.name == 'gateway.lock' and info.st_nlink != 1) or info.st_mode & 0o022):
+                or (path.name != 'gateway.pid' and info.st_nlink != 1) or info.st_mode & 0o022):
             raise OwnershipConflict(f'Unsafe ownership evidence: {path.name}')
         raw = stream.read(65537)
     if not raw and path.name == 'gateway.lock':
@@ -66,7 +66,7 @@ def snapshot_claim(homes) -> dict[Path, os.stat_result]:
 
     stale = {}
     for home in homes:
-        for name in ('gateway.lock', 'gateway.pid'):
+        for name in ('gateway.lock', LOCK_RECORD_FILENAME, 'gateway.pid'):
             path = home / name
             record, info = _read_record(path)
             if record is not None:

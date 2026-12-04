@@ -20,7 +20,7 @@ pytestmark = pytest.mark.platforms("linux", "macos")
 
 _BOOT_SCOPE = ("test-single-boot", "test-local-namespace")
 _OWNER = """
-import os, signal, subprocess, sys, uuid
+import os, signal, subprocess, sys, time, uuid
 from pathlib import Path
 import gateway.startup_guardian as guardian
 from gateway.runtime_ownership import ProfileOwnership
@@ -41,6 +41,13 @@ while command := sys.stdin.read(1):
         process._process.kill()
         process._process.wait()
         (home / 'helper-reaped').touch()
+    if command == 'v':
+        deadline = time.monotonic() + 2
+        while owner._processes and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not owner._processes
+        assert process._control.fileno() == -1
+        (home / 'control-closed').touch()
     if command == 'd':
         os.kill(os.getpid(), signal.SIGKILL)
 """
@@ -197,3 +204,32 @@ def test_live_owner_and_reused_group_receive_no_signals(tmp_path, monkeypatch):
         assert unrelated.poll() is None
         with suppress(BrokenPipeError):
             unrelated.stdin.close()
+
+
+def test_smaller_successor_checks_leases_from_previous_multiplexer(tmp_path, monkeypatch):
+    monkeypatch.setattr(receipts, "_boot_scope", lambda: _BOOT_SCOPE)
+    anchor = tmp_path / "a"
+    home = tmp_path / "root"
+    anchor.mkdir(mode=0o700)
+    home.mkdir(mode=0o700)
+    with _resource_owner(anchor):
+        # Model the same generation's reference published in both reserved homes.
+        source = anchor / receipts.REFERENCE
+        record = json.loads(source.read_text())
+        record["homes"] = [str(anchor), str(home)]
+        reference = home / receipts.REFERENCE
+        reference.write_text(json.dumps(record))
+        reference.chmod(0o600)
+        with pytest.raises(StartupCleanupPending, match="owner is live"):
+            with cleared_startup_leases([home], deadline=time.monotonic()):
+                pytest.fail("a live multiplexer still owns the generation")
+        (anchor / "release").touch()
+    with cleared_startup_leases([home], deadline=time.monotonic() + 5):
+        assert _resource_released(anchor)
+
+
+def test_last_helper_is_pruned_and_control_closed_after_ready(tmp_path):
+    with _resource_owner(tmp_path) as owner:
+        _send_owner_command(owner, b"xv")
+        assert wait_until(lambda: (tmp_path / "control-closed").exists(), timeout=4)
+        assert owner.poll() is None

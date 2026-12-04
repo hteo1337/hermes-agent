@@ -50,7 +50,6 @@ class GuardedProcess:
         self._control = control
         self._status = bytearray()
         self._status_lock = threading.Lock()
-        self._finished = False
         self.args = args
         self.pid = process.pid
         self.stdin = process.stdin
@@ -60,7 +59,8 @@ class GuardedProcess:
 
     def _reap(self) -> None:
         self._process.wait()
-        self._finished = True
+        self._read_status(None)
+        self._control.close()
 
     def cancel(self) -> None:
         with suppress(OSError):
@@ -213,15 +213,21 @@ class StartupGuardian:
                     controller.close()
                     raise
         guarded = GuardedProcess(process, controller, args)
-        self._processes = {member for member in self._processes if not member._finished}
         self._processes.add(guarded)
         try:
-            threading.Thread(target=guarded._reap, name="startup-guardian-reap", daemon=True).start()
+            threading.Thread(target=self._reap, args=(guarded,), name="startup-guardian-reap", daemon=True).start()
             controller.sendall(request)
         except BaseException:
             guarded.cancel()
             raise
         return guarded
+
+    def _reap(self, process: GuardedProcess) -> None:
+        try:
+            process._reap()
+        finally:
+            with self._gate:
+                self._processes.discard(process)
 
     def spawn(self, argv, **options) -> GuardedProcess:
         from gateway.status import get_process_start_time

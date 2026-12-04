@@ -237,13 +237,15 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
     return shutdown_signal_handler
 
 
-def _start_gateway_claim_pid_file(*, generation: str | None = None) -> bool:
+def _start_gateway_claim_pid_file(*, generation: str | None = None, managed: bool = False) -> bool:
     """Publish the PID only after the reservation and claim gates."""
     from gateway.status import write_pid_file
 
     try:
         if generation is None:
             write_pid_file()
+        elif managed:
+            write_pid_file(generation=generation, managed=True)
         else:
             write_pid_file(generation=generation)
     except FileExistsError:
@@ -261,11 +263,12 @@ def _claim_reserved_startup(*, standalone: bool):
     from gateway.status import get_running_pid
     from hermes_cli.process_identity import classify_gateway_startup
 
-    generation = uuid4().hex if standalone else None
+    generation = None
     homes = process_ownership.homes
     stale = {}
     lease_gate = nullcontext()
     if sys.platform in ("darwin", "linux"):
+        generation = uuid4().hex
         from gateway.runtime_claim import snapshot_claim, remove_stale_pids
         from gateway.startup_guardian import StartupGuardian, cleared_startup_leases
         from hermes_startup_deadline import claim_budget_deadline
@@ -280,8 +283,8 @@ def _claim_reserved_startup(*, standalone: bool):
         process_ownership.verify_claim()
         if stale:
             remove_stale_pids(stale)
-        process_ownership.publish_claim(generation)
-        if generation:
+        process_ownership.publish_claim(generation if standalone else None)
+        if standalone and generation:
             guardian = StartupGuardian(homes, generation=generation)
         if guardian:
             classify_gateway_startup(
@@ -289,7 +292,10 @@ def _claim_reserved_startup(*, standalone: bool):
                     *process_ownership.reservation_fds, *guardian.custody_fds))
         else:
             classify_gateway_startup()
-        claimed = _start_gateway_claim_pid_file(generation=generation)
+        if generation and not standalone:
+            claimed = _start_gateway_claim_pid_file(generation=generation, managed=True)
+        else:
+            claimed = _start_gateway_claim_pid_file(generation=generation)
     return claimed, generation, guardian
 
 

@@ -16,7 +16,6 @@ the tmux server and every process of the pane's session by session id, never by 
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 import shlex
@@ -528,8 +527,10 @@ class TmuxTui:
                     pass
         # The TUI's auto-spawned gateway daemon detaches from the pane's session: stop it too, so
         # nothing outlives the test and the next TUI on this home starts cold.
+        from gateway.status import _read_gateway_lock_record
+
         with contextlib.suppress(OSError, ValueError, KeyError, ProcessLookupError):
-            lock = json.loads(Path(self._gateway_home, "gateway.lock").read_text())
+            lock = _read_gateway_lock_record(Path(self._gateway_home, "gateway.lock")) or {}
             if lock["hermes_home"] == self._gateway_home:
                 os.kill(int(lock["pid"]), signal.SIGTERM)  # windows-footgun: ok — Linux-only suite
                 poll(lambda: not _alive(int(lock["pid"])), timeout=15, what="sandbox gateway exit")

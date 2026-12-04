@@ -672,7 +672,7 @@ def reap_orphaned_backend_owner(
         from gateway.status import _read_pid_record
 
         record = _read_pid_record(Path(home) / "gateway.pid") or {}
-        if record.get("pid") == pid and record.get("generation"):
+        if record.get("pid") == pid and record.get("generation") and not record.get("managed"):
             return None
     if spawner_is_dead(entry) is not True and not (
             entry.get("spawner_pid") is None and _reparented_orphan(pid)):
@@ -954,22 +954,22 @@ def _admitted_gateway_launch():
         _gateway_launch.admitted = previous
 
 
-def run_gateway_service_probe(argv: list[str], *, timeout: float | None = None, **kwargs):
+def run_gateway_service_probe(argv: list[str], *, timeout: float | None = None, check: bool = False, **kwargs):
     """Run one read-only OS service query without giving raw startup code exec authority."""
     if not gateway_startup_active():
-        return subprocess.run(argv, timeout=timeout, check=False, **kwargs)
+        return subprocess.run(argv, timeout=timeout, check=check, **kwargs)
     with _gateway_spawn_gate:
         binary, *arguments = argv
         if (timeout is None or not 0 < timeout <= 10 or not _readonly_gateway_service_probe(binary, arguments)
-                or set(kwargs) - {"capture_output", "text", "encoding", "errors", "check"}):
+                or set(kwargs) - {"capture_output", "text", "encoding", "errors"}):
             raise PermissionError("standalone startup permits only bounded service observation")
         executable = next((path for root in ("/usr/bin", "/bin")
                            if (path := Path(root) / binary).is_file()), None)
         if executable is None:
             raise FileNotFoundError(binary)
         with _admitted_gateway_launch():
-            return subprocess.run([os.fspath(executable), *arguments], timeout=timeout, check=False, close_fds=True,
-                                  stdin=subprocess.DEVNULL, **kwargs)
+            return subprocess.run([os.fspath(executable), *arguments], timeout=timeout, check=check,
+                                  close_fds=True, stdin=subprocess.DEVNULL, **kwargs)
 
 
 def _guarded_spawn_locked(argv, popen_kwargs):

@@ -419,6 +419,21 @@ def run_elsewhere_verdict(home: str | Path) -> GatewayDiscovery | None:
     return GatewayDiscovery("inaccessible", reason_code="profile_runs_elsewhere", detail=elsewhere.message()[:500])
 
 
+def _discover_ensure_service(home: Path, target: Path, deadline: float):
+    from hermes_cli.gateway_runtime_service import discover_existing_gateway_service
+
+    service = discover_existing_gateway_service(home, deadline=deadline)
+    if service is None and target != home:
+        service = discover_existing_gateway_service(target, deadline=deadline)
+    return service
+
+
+def _ensure_target(home: Path) -> Path:
+    from hermes_cli.gateway_runtime_multiplex import implied_host_root, multiplexer_serves_home
+
+    return multiplexer_serves_home(home) or implied_host_root(home) or home
+
+
 def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path],
                              expected_owner: GatewayOwnerIdentity | None) -> GatewayDiscovery:
     """Discover the owner and retire it at most once if it matches the older-runtime pin."""
@@ -432,6 +447,11 @@ def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path],
         return GatewayDiscovery("incompatible", reason_code="runtime_protocol", detail=_REPLACE_FAILED_DETAIL)
     if observed.older_owner != expected_owner:
         return GatewayDiscovery("incompatible", reason_code="owner_changed", detail=observed.detail)
+    if service := _discover_ensure_service(home, _ensure_target(home), deadline):
+        return GatewayDiscovery(
+            "incompatible", reason_code="service_owner_incompatible",
+            detail=f"The installed {service.backend} service owns this gateway. Use explicit service management to upgrade it.",
+        )
     from hermes_cli import gateway_runtime_replace as replace
     refusal = replace.replace_incompatible_owner(home, deadline=deadline, expected_owner=expected_owner)
     if refusal == "owner_changed":
@@ -464,7 +484,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     (``idle_exit``); this call waits for it to go and starts the replacement transparently.
     """
     import time
-    from hermes_cli.gateway_runtime_service import RuntimeStartError, discover_existing_gateway_service, remaining
+    from hermes_cli.gateway_runtime_service import RuntimeStartError, remaining
     from hermes_constants import get_default_hermes_root, get_process_hermes_home
 
     from hermes_cli.gateway_launchd_runtime import GatewayJob
@@ -538,11 +558,8 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
                 # A named profile the default multiplexer serves has no daemon of its own: start
                 # (or await) the MULTIPLEXER. A per-profile spawn here would become a second owner
                 # that blocks the multiplexer's next all-or-nothing reserve.
-                from hermes_cli.gateway_runtime_multiplex import implied_host_root, multiplexer_serves_home
-                target = multiplexer_serves_home(home) or implied_host_root(home) or home
-                installed_service = discover_existing_gateway_service(home, deadline=deadline)
-                if installed_service is None and target != home:
-                    installed_service = discover_existing_gateway_service(target, deadline=deadline)
+                target = _ensure_target(home)
+                installed_service = _discover_ensure_service(home, target, deadline)
                 # Runtime locks settle races remaining after this second probe.
                 observed = discover_gateway_endpoint(home, timeout=remaining(deadline))
                 if observed.state != "absent":

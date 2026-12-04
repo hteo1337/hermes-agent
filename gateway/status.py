@@ -875,7 +875,22 @@ def _read_pid_record(pid_path: Optional[Path] = None) -> Optional[dict]:
 
 
 def _read_gateway_lock_record(lock_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
-    return _read_json_file(lock_path or _get_gateway_lock_path(), bare_pid_ok=True)
+    from gateway.runtime_ownership import LOCK_RECORD_FILENAME, OwnershipConflict
+
+    lock_path = lock_path or _get_gateway_lock_path()
+    if os.name == "posix":
+        metadata = lock_path.with_name(LOCK_RECORD_FILENAME)
+        try:
+            # An older binary can take the same flock and write the inode after a downgrade.
+            if metadata.stat().st_mtime_ns >= lock_path.stat().st_mtime_ns:
+                from gateway.runtime_claim import _read_record
+
+                return _read_record(metadata)[0]
+        except FileNotFoundError:
+            pass
+        except (OSError, OwnershipConflict):
+            return None
+    return _read_json_file(lock_path, bare_pid_ok=True)
 
 
 def _pid_from_record(record: Optional[dict[str, Any]], key: str = "pid") -> Optional[int]:
@@ -1058,7 +1073,7 @@ def _is_gateway_runtime_lock_active_strict(lock_path: Path) -> bool:
         raise RuntimeError(f"gateway runtime lock probe failed: {exc}") from exc
 
 
-def write_pid_file(*, generation: str | None = None) -> None:
+def write_pid_file(*, generation: str | None = None, managed: bool = False) -> None:
     """Write this process's PID record via O_CREAT|O_EXCL; a racing gateway's FileExistsError
     propagates for the caller to decide."""
     path = _get_pid_path()
@@ -1066,6 +1081,8 @@ def write_pid_file(*, generation: str | None = None) -> None:
     record = _build_pid_record()
     if generation is not None:
         record["generation"] = generation
+        if managed:
+            record["managed"] = True
     if os.name == "nt":
         _write_json_excl(path, record)
     else:
@@ -1853,8 +1870,8 @@ def take_over_scoped_lock_holder(
     # Snapshot while the owner is alive; afterwards children are reparented.
     pid_record = _read_pid_record(target_home / "gateway.pid") or {}
     lock_record = _read_gateway_lock_record(target_home / "gateway.lock") or {}
-    owner_children = ([] if pid_record.get("generation") or lock_record.get("generation")
-                      else _snapshot_gateway_children(owner_pid))
+    guarded = lock_record.get("generation") or (pid_record.get("generation") and not pid_record.get("managed"))
+    owner_children = [] if guarded else _snapshot_gateway_children(owner_pid)
     if not write_takeover_marker(
         owner_pid, target_home=target_home, target_start_time=owner_start_time
     ):
@@ -2094,7 +2111,10 @@ def get_running_pid_cached(
     resolved_pid_path = pid_path or _get_pid_path()
     include_runtime_status = pid_path is None
     # The signature covers the PID file, its sibling lock and (unscoped) the runtime status file.
-    watched = [resolved_pid_path, _get_gateway_lock_path(resolved_pid_path)]
+    from gateway.runtime_ownership import LOCK_RECORD_FILENAME
+
+    lock_path = _get_gateway_lock_path(resolved_pid_path)
+    watched = [resolved_pid_path, lock_path, lock_path.with_name(LOCK_RECORD_FILENAME)]
     if include_runtime_status:
         watched.append(_get_runtime_status_path())
     signature = tuple(_file_cache_signature(p) for p in watched)

@@ -10,6 +10,33 @@ import time
 import pytest
 
 
+@pytest.mark.platforms("linux", "macos")
+def test_systemd_runtime_unit_counts_when_inactive(tmp_path, monkeypatch):
+    from hermes_cli import gateway, gateway_runtime_service as service, service_manager
+    from hermes_cli import gateway_runtime_service_identity as identity
+
+    home = tmp_path.resolve()
+    unit = f"hermes-gateway-{service.service_suffix(home)}.service"
+    monkeypatch.setattr(service, "_exists", lambda path: path == Path("/run/systemd/system") / unit)
+    monkeypatch.setattr(service_manager, "_s6_running", lambda: False)
+    monkeypatch.setattr(gateway, "_systemctl_cmd", lambda system: ["systemctl"] + ([] if system else ["--user"]))
+    monkeypatch.setattr(identity, "verify_systemd", lambda props, env, target, *, system: False)
+
+    def query(argv, deadline):
+        if "show-environment" in argv:
+            output = ""
+        elif "--user" in argv:
+            output = "LoadState=not-found"
+        else:
+            assert "show" in argv
+            output = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled-runtime"
+        return subprocess.CompletedProcess(argv, 0, stdout=output)
+
+    monkeypatch.setattr(service, "_run", query)
+    found = service._systemd(home, deadline=time.monotonic() + 2)
+    assert found is not None and found.system and not found.running
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("case,reason", [
     ("custom", "service_owner_unavailable"), ("named", "service_owner_unavailable"),

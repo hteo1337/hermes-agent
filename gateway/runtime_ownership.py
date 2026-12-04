@@ -18,6 +18,7 @@ import time
 from hermes_dir_acl import make_user_dir
 
 logger = logging.getLogger(__name__)
+LOCK_RECORD_FILENAME = "gateway.lock.json"
 
 
 class OwnershipConflict(RuntimeError):
@@ -221,6 +222,11 @@ class ProfileOwnership:
             record['purpose'] = purpose
         if generation:
             record['generation'] = generation
+        if os.name == 'posix':
+            from utils import atomic_json_write
+
+            atomic_json_write(home / LOCK_RECORD_FILENAME, record, mode=0o600)
+            return
         handle.seek(0)
         handle.truncate()
         json.dump(record, handle)

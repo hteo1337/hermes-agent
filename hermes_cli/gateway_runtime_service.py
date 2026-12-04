@@ -130,8 +130,15 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
     # Every Hermes entrypoint ensures the gateway, so a host with no installed unit must not
     # touch the service manager at all (a headless runner has no user bus to answer it).
     # With a unit installed anywhere, both scopes are asked: two claiming the name is a conflict.
-    installed = (*paths, Path("/usr/lib/systemd/system") / unit, Path("/lib/systemd/system") / unit)
-    if not any(_exists(p) for p in installed):
+    user_runtime = gw._user_runtime_dir() / "systemd"
+    system_runtime = Path("/run/systemd")
+    definitions = (
+        (paths[0], user_runtime / "user" / unit, user_runtime / "transient" / unit),
+        (paths[1], system_runtime / "system" / unit, system_runtime / "transient" / unit,
+         Path("/usr/lib/systemd/system") / unit, Path("/lib/systemd/system") / unit),
+    )
+    installed = tuple(any(_exists(path) for path in scope) for scope in definitions)
+    if not any(installed):
         return None
     found = []
     for system in (False, True):
@@ -139,7 +146,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
         result = _run([*command, "show", unit, "--no-pager", "--all",
                        "--property=LoadState,ActiveState,SubState,UnitFileState,FragmentPath," + ",".join(SYSTEMD_IDENTITY_PROPERTIES)], deadline)
         props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-        if not _exists(paths[int(system)]) and (result.returncode or props.get("LoadState") == "not-found"):
+        if not installed[int(system)] and (result.returncode or props.get("LoadState") == "not-found"):
             # Nothing installed in this scope: an unreachable or empty manager there has no
             # unit that could serve or block this home.
             continue

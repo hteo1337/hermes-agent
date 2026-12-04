@@ -120,7 +120,7 @@ def _positive_int(value) -> bool:
     return type(value) is int and 0 < value <= 2**31 - 1
 
 
-def _validate_reference(record: dict, home: Path, reserved: set[str], scope) -> None:
+def _validate_reference(record: dict, home: Path, scope) -> None:
     homes = record.get("homes")
     if (record.keys() != {"version", "uid", "boot", "pidns", "pid", "start_time", "generation", "homes"}
             or type(record["version"]) is not int or record["version"] != 1
@@ -132,7 +132,7 @@ def _validate_reference(record: dict, home: Path, reserved: set[str], scope) -> 
             or any(not isinstance(member, str) for member in homes)
             or homes != [str(path) for path in sorted({Path(member) for member in homes})]
             or str(home) not in homes
-            or not set(homes).issubset(reserved)):
+            or any(not Path(member).is_absolute() or ".." in Path(member).parts for member in homes)):
         raise StartupCleanupPending("startup evidence scope is indeterminate")
 
 
@@ -164,14 +164,20 @@ def _read_generations(homes: tuple[Path, ...], stack: ExitStack) -> list[int]:
             continue
         if scope is None:
             scope = _boot_scope()
-        _validate_reference(record, home, set(directories), scope)
+        _validate_reference(record, home, scope)
         previous = references.setdefault(record["generation"], record)
         if previous != record:
             raise StartupCleanupPending("conflicting startup generation references")
     generations = []
     for generation, record in references.items():
         _former_owner_gone(record)
-        fd = open_directory(GENERATION_PREFIX + generation, parent=directories[record["homes"][0]])
+        anchor = record["homes"][0]
+        if anchor not in directories:
+            # Old generation directories are never replaced. A smaller successor can
+            # validate this immutable anchor and lock its old leases without serving it.
+            directories[anchor] = open_home(Path(anchor))
+            stack.callback(os.close, directories[anchor])
+        fd = open_directory(GENERATION_PREFIX + generation, parent=directories[anchor])
         stack.callback(os.close, fd)
         generations.append(fd)
     return generations

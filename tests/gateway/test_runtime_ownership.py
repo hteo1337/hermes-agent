@@ -173,3 +173,47 @@ def test_unusable_gateway_lock_held_or_linked_is_never_unlinked(tmp_path):
     finally:
         holder.stdin.close()
         holder.wait(timeout=10)
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_interrupted_lock_record_publish_keeps_claimable_evidence(tmp_path, monkeypatch):
+    import json
+
+    from gateway import status
+    from gateway.runtime_claim import snapshot_claim
+    from gateway.runtime_ownership import ProfileOwnership
+
+    home = tmp_path.resolve()
+    lock = home / "gateway.lock"
+    monkeypatch.setattr(status, "_build_pid_record", lambda: {"pid": 42})
+    monkeypatch.setattr(os, "kill", lambda *_: (_ for _ in ()).throw(ProcessLookupError()))
+    owner = ProfileOwnership()
+    owner.reserve([home], pending_claim=True)
+    try:
+        owner.publish_claim("a" * 32)
+        inode = lock.stat().st_ino
+
+        def interrupt_write(*args, **kwargs):
+            raise OSError("interrupted publication")
+
+        def tear_legacy_record(_record, handle):
+            handle.write('{"pid":')
+            handle.flush()
+            interrupt_write()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(json, "dump", tear_legacy_record)
+            patch.setattr(os, "replace", interrupt_write)
+            with pytest.raises(OSError, match="interrupted publication"):
+                owner.publish_claim("b" * 32)
+    finally:
+        owner.close()
+
+    successor = ProfileOwnership()
+    successor.reserve([home], pending_claim=True)
+    try:
+        assert snapshot_claim([home]) == {}
+        assert status._read_gateway_lock_record(lock)["generation"] == "a" * 32
+        assert lock.stat().st_ino == inode
+    finally:
+        successor.close()

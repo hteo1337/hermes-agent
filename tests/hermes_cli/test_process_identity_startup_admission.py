@@ -66,3 +66,19 @@ def test_threads_share_guarded_admission_and_only_observed_legacy_spawns_registe
 
     assert admitted == [(["payload"], {}), (["post-ready"], {"start_new_session": True})]
     assert registrations == [("register", [legacy.pid]), ("test", [legacy.pid])]
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_service_probe_accepts_explicit_check(monkeypatch, active):
+    monkeypatch.setattr(process_identity, "gateway_startup_active", lambda: active)
+    monkeypatch.setattr(process_identity, "_readonly_gateway_service_probe", lambda *_: True)
+    monkeypatch.setattr(process_identity.Path, "is_file", lambda _path: True)
+
+    def run(argv, *, check, **kwargs):
+        return argv, check
+
+    monkeypatch.setattr(process_identity.subprocess, "run", run)
+    argv, check = process_identity.run_gateway_service_probe(["launchctl", "list"], timeout=1, check=False)
+
+    assert argv[-1] == "list"
+    assert check is False

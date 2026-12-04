@@ -649,3 +649,47 @@ def test_windows_pipe_query_is_bounded_when_the_peer_never_answers(home: Path, m
         assert time.monotonic() - start < 2.0
     finally:
         released.set()
+
+
+def test_managed_successor_binds_fresh_path_beside_stale_legacy_socket(home, monkeypatch):
+    from gateway import control_socket, run_bootstrap, status
+    from gateway.runtime_ownership import ProfileOwnership
+    from hermes_cli import gateway_runtime_discovery, process_identity
+
+    legacy = home / "gateway.sock"
+    legacy.touch()
+    ownership = ProfileOwnership()
+    monkeypatch.setattr("gateway.runtime_ownership.process_ownership", ownership)
+    monkeypatch.setattr(process_identity, "classify_gateway_startup", lambda: None)
+    monkeypatch.setattr(status, "_get_pid_path", lambda: home / "gateway.pid")
+    monkeypatch.setattr(control_socket, "resolve_server_socket_path", lambda _home: (legacy, None))
+    fresh = home / "fresh" / "control.sock"
+    fresh.parent.mkdir()
+    monkeypatch.setattr(control_socket, "_new_generation_path", lambda _home: fresh)
+
+    def refuse_connection(*args, **kwargs):
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(gateway_runtime_discovery, "query_identify", refuse_connection)
+
+    async def bind(_server, path, _pointer):
+        if path.exists():
+            raise OSError(errno.EADDRINUSE, "stale listener")
+        return path
+
+    monkeypatch.setattr(GatewayControlServer, "_bind_posix", bind)
+    ownership.reserve([home], pending_claim=True)
+    try:
+        claimed, generation, guardian = run_bootstrap._claim_reserved_startup(standalone=False)
+        assert claimed and guardian is None
+        server = GatewayControlServer(home, generation=generation)
+        try:
+            assert _run(server.start())
+            locator = control_socket.generation_pointer(home, generation)
+            assert Path(locator.read_text().strip()) == fresh
+            assert json.loads((home / "gateway.pid").read_text())["managed"] is True
+            assert legacy.exists()
+        finally:
+            _run(server.stop())
+    finally:
+        ownership.close()

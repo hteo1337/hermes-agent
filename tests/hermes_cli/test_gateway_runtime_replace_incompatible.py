@@ -25,6 +25,9 @@ def _ready(home: Path) -> GatewayDiscovery:
 def home(tmp_path, monkeypatch):
     home = (tmp_path / ".hermes").resolve()
     home.mkdir()
+    from hermes_cli import gateway_runtime_service as service
+
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **kw: None)
     monkeypatch.setattr(runtime, "_update_fenced", lambda homes: False)
     return home
 
@@ -113,7 +116,7 @@ def test_pinned_retirement_does_not_authorize_starting_an_installed_service(home
     monkeypatch.setattr(replace, "replace_incompatible_owner",
                         lambda target, *, deadline, expected_owner: retired.append((target, expected_owner)))
     monkeypatch.setattr(service, "discover_existing_gateway_service",
-                        lambda *a, **k: service.ExistingService("systemd", ("unused",), home=home))
+                        lambda *a, **k: service.ExistingService("systemd", ("unused",), home=home) if retired else None)
 
     def unexpected_start(*args, **kwargs):
         pytest.fail("the old owner's pin does not authorize another start through the service manager")
@@ -125,6 +128,23 @@ def test_pinned_retirement_does_not_authorize_starting_an_installed_service(home
 
     assert retired == [(home, _PIN)]
     assert result.reason_code == "service_owner_unavailable"
+
+
+@pytest.mark.parametrize("at_multiplexer", [False, True])
+def test_pinned_ensure_does_not_retire_installed_service(home, monkeypatch, at_multiplexer):
+    from hermes_cli import gateway_runtime_multiplex as multiplex, gateway_runtime_service as service
+
+    root = home.parent if at_multiplexer else home
+    monkeypatch.setattr(multiplex, "multiplexer_serves_home", lambda _home: root)
+    monkeypatch.setattr(service, "discover_existing_gateway_service",
+                        lambda target, **kw: service.ExistingService("launchd", (), home=root) if target == root else None)
+    _script(monkeypatch, [_OLDER])
+    monkeypatch.setattr(replace, "replace_incompatible_owner",
+                        lambda *_a, **_kw: pytest.fail("ensure tried to retire a service owner"))
+
+    result = runtime.ensure_gateway_runtime(home, timeout=1, expected_owner=_PIN)
+
+    assert (result.state, result.reason_code) == ("incompatible", "service_owner_incompatible")
 
 
 def test_a_current_protocol_owner_without_session_authority_is_not_replaced(home, monkeypatch):
