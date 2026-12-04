@@ -1,8 +1,8 @@
 """Gateway control socket — the gateway-owned local coordination surface: a local-only socket answering
 versioned JSON verbs (``identify``, ``status``, ``resolve-profile``, ``session-ticket``, ...). A connectable socket with a well-formed ``identify``
 answer IS liveness — no PID-reuse heuristics. Never a TCP port: filesystem/pipe ACLs are the auth
-boundary. POSIX: ``$HERMES_HOME/gateway.sock`` (or a temp-dir socket + ``gateway.sock.path`` pointer
-file when the home path exceeds ``sun_path`` or its filesystem refuses sockets); Windows: named pipe ``\\\\.\\pipe\\hermes-gateway-<hash>``.
+boundary. New POSIX gateway owners use a private socket with a generation locator. Legacy POSIX uses a fixed
+socket or fallback pointer. Windows: named pipe ``\\\\.\\pipe\\hermes-gateway-<hash>``.
 Wire contract: ONE request per connection — one JSON line in, one out, then the server closes.
 Consumers PREFER the socket and fall back to the state-file/scan layer when it doesn't answer.
 """
@@ -17,6 +17,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import socket
 import stat
 import sys
@@ -98,21 +99,37 @@ def _squat_proof_fallback(bind_path: Path) -> Path:
     return path
 
 
-def _publish_pointer(pointer_file: Path, bind_path: Path) -> None:
-    """Replace ``pointer_file`` with one naming ``bind_path``, atomically: the listener is already
-    accepting, so a client polling for it may read the pointer at any instant, and an empty or
-    partial pointer is ``invalid_control_pointer`` to it, a refusal rather than "still starting".
-    The fresh mkstemp inode is 0600 and the rename replaces a symlink rather than following it,
-    which also heals an older gateway's leftover 0644 pointer."""
-    fd, tmp = tempfile.mkstemp(prefix=f".{pointer_file.name}.", dir=pointer_file.parent)
+def _new_generation_path(home: Path) -> Path:
+    suffix = Path(f"hermes-gw-{_home_hash(home)}") / "control.sock"
+    shared = Path("/tmp")  # no-tmp: ok — AF_UNIX short trusted temporary path
+    for root in filter(None, (_private_runtime_dir(), shared)):
+        if not _fits_sun_path(root / "hgw-xxxxxxxx" / suffix):
+            continue
+        if root == shared:
+            info = root.stat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or not info.st_mode & stat.S_ISVTX:
+                continue
+        return _squat_proof_fallback(root / suffix)
+    raise PermissionError("no trusted path fits the gateway control socket")
+
+
+def generation_pointer(home: Path, generation: str) -> Path:
+    if not isinstance(generation, str) or re.fullmatch(r"[a-f0-9]{32}", generation) is None:
+        raise ValueError("invalid control generation")
+    return home / f"{_POINTER_FILENAME}.{generation}"
+
+
+def _publish_pointer(pointer_file: Path, bind_path: Path) -> tuple[int, int]:
+    """Publish a complete locator, failing on any existing entry."""
+    fd, tmp = tempfile.mkstemp(prefix=".control-", dir=pointer_file.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as pointer:
             pointer.write(str(bind_path))
-        os.replace(tmp, pointer_file)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+            info = os.fstat(pointer.fileno())
+        os.link(tmp, pointer_file)
+        return info.st_dev, info.st_ino
+    finally:
+        os.unlink(tmp)
 
 
 def resolve_server_socket_path(home: Path) -> tuple[Path, Optional[Path]]:
@@ -123,13 +140,20 @@ def resolve_server_socket_path(home: Path) -> tuple[Path, Optional[Path]]:
 
 def resolve_client_socket_path(home: Path) -> Optional[Path]:
     """Where a client should connect for ``home``, or None when nothing exists."""
-    direct = Path(home) / _SOCKET_FILENAME
-    with contextlib.suppress(OSError):  # an un-stat-able stale inode (#123761) is absent, not an error
+    from gateway.status import _read_pid_record
+
+    home = Path(home)
+    if "generation" in (_read_pid_record(home / "gateway.pid") or {}):
+        from hermes_cli.gateway_runtime_discovery import _socket_path
+        with contextlib.suppress(OSError, ValueError):
+            return _socket_path(home)
+        return None
+    direct = home / _SOCKET_FILENAME
+    with contextlib.suppress(OSError):
         if direct.exists():
             return direct
     with contextlib.suppress(OSError):
-        pointer = Path(home) / _POINTER_FILENAME
-        target = pointer.read_text(encoding="utf-8-sig").strip() if pointer.is_file() else ""
+        target = (home / _POINTER_FILENAME).read_text(encoding="utf-8-sig").strip()
         if target and Path(target).exists():
             return Path(target)
     return None
@@ -207,13 +231,17 @@ class GatewayControlServer:
     treats that as fatal: local clients attach only with tickets minted on this listener."""
 
     def __init__(self, home: Optional[Path] = None, *,
-                 verb_handlers: Optional[dict[str, Callable[..., dict[str, Any]]]] = None) -> None:
+                 verb_handlers: Optional[dict[str, Callable[..., dict[str, Any]]]] = None,
+                 generation: str | None = None) -> None:
         if home is None:
             from gateway.status import _get_process_hermes_home
             home = _get_process_hermes_home()
         # The real directory, as clients canonicalize it: the peer check below refuses any
         # symlinked component, so an unresolved symlinked ~/.hermes would never mint tickets.
         self._home = Path(home).resolve()
+        self.generation = generation
+        self._connections = set()
+        self._closing = False
         self.ticket_store = None
         self.ticket_ready: Optional[Callable[[], bool]] = None
         # ``resolve-profile`` (gateway.control_resolve); None keeps the unknown-verb answer.
@@ -239,6 +267,7 @@ class GatewayControlServer:
         """Bind and start serving. Returns True on success, False otherwise."""
         if self._request_dispatch is None:
             self._request_dispatch = ControlRequestDispatcher()
+            self._closing = False
         try:
             # Build one default ``identify`` answer before accepting. A fresh process's first answer
             # pays every lazy cost (the code-identity git walk, the first psutil process probe),
@@ -256,7 +285,12 @@ class GatewayControlServer:
             return False
 
     async def _start_posix(self) -> bool:
-        bind_path, pointer_file = resolve_server_socket_path(self._home)
+        if self.generation is None:
+            bind_path, pointer_file = resolve_server_socket_path(self._home)
+        else:
+            pointer_file = generation_pointer(self._home, self.generation)
+            bind_path = _new_generation_path(self._home)
+            self._fallback_root = bind_path.parent.parent
         try:
             bind_path = await self._bind_posix(bind_path, pointer_file)
         except OSError as exc:
@@ -268,15 +302,9 @@ class GatewayControlServer:
                            self._home, exc.strerror or exc)
             pointer_file = Path(self._home) / _POINTER_FILENAME
             bind_path = await self._bind_posix(_fallback_socket_path(self._home), pointer_file)
-        self._bind_path = bind_path
-        info = bind_path.lstat()
-        self._file_identities[bind_path] = (info.st_dev, info.st_ino)
         if pointer_file is not None:
-            _publish_pointer(pointer_file, bind_path)
+            self._file_identities[pointer_file] = _publish_pointer(pointer_file, bind_path)
             self._pointer_file = pointer_file
-        for path in filter(None, (self._bind_path, self._pointer_file)):
-            info = path.lstat()
-            self._file_identities[path] = (info.st_dev, info.st_ino)
         logger.info("Gateway control socket listening at %s", bind_path)
         return True
 
@@ -292,22 +320,21 @@ class GatewayControlServer:
                 logger.warning("Fallback control directory %s is not private; using a fresh one", bind_path.parent)
                 bind_path = _squat_proof_fallback(bind_path)
                 self._fallback_root = bind_path.parent.parent
-        if bind_path.is_symlink():
-            raise PermissionError("control socket cannot be a symlink")
-        # We only get here after winning the PID-file O_EXCL race, so any existing
-        # file is stale or a collision — never a live sibling.
-        if bind_path.exists():
-            if bind_path.lstat().st_uid != os.getuid():  # windows-footgun: ok — POSIX listener
-                raise PermissionError("control socket belongs to another user")
-            bind_path.unlink()
-        # Restrictive umask so the socket is never world-connectable, even for the instant before chmod.
-        old_umask = os.umask(0o177)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            self._server = await asyncio.start_unix_server(self._handle_connection, path=str(bind_path))
-        finally:
-            os.umask(old_umask)
-        with contextlib.suppress(OSError):
-            os.chmod(bind_path, 0o600)
+            old_umask = os.umask(0o177)
+            try:
+                listener.bind(str(bind_path))
+            finally:
+                os.umask(old_umask)
+            info = bind_path.lstat()
+            self._bind_path = bind_path
+            self._file_identities[bind_path] = (info.st_dev, info.st_ino)
+            listener.listen()
+            self._server = await asyncio.start_unix_server(self._handle_connection, sock=listener)
+        except BaseException:
+            listener.close()
+            raise
         return bind_path
 
     async def _start_windows(self) -> bool:
@@ -317,10 +344,13 @@ class GatewayControlServer:
         return True
     async def stop(self) -> None:
         """Stop serving and remove the socket/pointer files."""
+        self._closing = True
         if self.ticket_store is not None:
             self.ticket_store.revoke()
         if self._server is not None:
             self._server.close()
+            for writer in tuple(self._connections):
+                writer.close()
             with contextlib.suppress(Exception):
                 await self._server.wait_closed()
         if self._pipe_server is not None:
@@ -328,7 +358,7 @@ class GatewayControlServer:
                 await self._request_dispatch.run_control(self._pipe_server.close)
         self._server = self._pipe_server = None
         if self._request_dispatch is not None:
-            self._request_dispatch.close()
+            await asyncio.to_thread(self._request_dispatch.close, wait=True)
             self._request_dispatch = None
         self.cleanup_files()
 
@@ -343,6 +373,7 @@ class GatewayControlServer:
         if self._fallback_root is not None:
             with contextlib.suppress(OSError):
                 (self._fallback_root / f"hermes-gw-{_home_hash(self._home)}").rmdir()
+            with contextlib.suppress(OSError):
                 self._fallback_root.rmdir()
             self._fallback_root = None
 
@@ -444,6 +475,10 @@ class GatewayControlServer:
             return None
 
     async def _handle_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if self._closing:
+            writer.close()
+            return
+        self._connections.add(writer)
         try:
             raw = await asyncio.wait_for(reader.readline(), timeout=_DEFAULT_CLIENT_TIMEOUT)
             if not raw or len(raw) > _MAX_REQUEST_BYTES:
@@ -460,6 +495,7 @@ class GatewayControlServer:
         except Exception:
             logger.debug("Control socket connection handler error", exc_info=True)
         finally:
+            self._connections.discard(writer)
             with contextlib.suppress(Exception):
                 writer.close()
 

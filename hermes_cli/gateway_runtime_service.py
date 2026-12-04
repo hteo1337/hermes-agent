@@ -1,8 +1,4 @@
-"""Service-manager operations for an explicit canonical profile.
-
-Client startup can refresh a verified pre-deadline definition in place.
-It never installs a missing service or falls back from an unverified one.
-"""
+"""Read-only service discovery and explicit service operations for a canonical profile."""
 from __future__ import annotations
 
 import csv
@@ -134,8 +130,16 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
     # Every Hermes entrypoint ensures the gateway, so a host with no installed unit must not
     # touch the service manager at all (a headless runner has no user bus to answer it).
     # With a unit installed anywhere, both scopes are asked: two claiming the name is a conflict.
-    installed = (*paths, Path("/usr/lib/systemd/system") / unit, Path("/lib/systemd/system") / unit)
-    if not any(_exists(p) for p in installed):
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    user_runtime = Path(xdg if xdg and gw._runtime_dir_is_ours(xdg) else f"/run/user/{os.getuid()}") / "systemd"  # windows-footgun: ok — POSIX systemd backend
+    system_runtime = Path("/run/systemd")
+    definitions = (
+        (paths[0], user_runtime / "user" / unit, user_runtime / "transient" / unit),
+        (paths[1], system_runtime / "system" / unit, system_runtime / "transient" / unit,
+         Path("/usr/lib/systemd/system") / unit, Path("/lib/systemd/system") / unit),
+    )
+    installed = tuple(any(_exists(path) for path in scope) for scope in definitions)
+    if not any(installed):
         return None
     found = []
     for system in (False, True):
@@ -143,7 +147,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
         result = _run([*command, "show", unit, "--no-pager", "--all",
                        "--property=LoadState,ActiveState,SubState,UnitFileState,FragmentPath," + ",".join(SYSTEMD_IDENTITY_PROPERTIES)], deadline)
         props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-        if not _exists(paths[int(system)]) and (result.returncode or props.get("LoadState") == "not-found"):
+        if not installed[int(system)] and (result.returncode or props.get("LoadState") == "not-found"):
             # Nothing installed in this scope: an unreachable or empty manager there has no
             # unit that could serve or block this home.
             continue
@@ -187,12 +191,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
 
 
 def _s6(home: Path, deadline: float) -> ExistingService | None:
-    """Find the container gateway slot that owns ``home``.
-
-    TUI clients call ``ensure_gateway_runtime`` inside the Docker image too.
-    They must request that s6 starts the registered slot, rather than falling
-    through the Linux systemd probe and treating s6 as inaccessible.
-    """
+    """Find the container gateway slot that owns ``home``."""
     from hermes_cli.service_manager import S6ServiceManager
     from hermes_cli.gateway_runtime_multiplex import implied_host_root
 
@@ -209,16 +208,17 @@ def _s6(home: Path, deadline: float) -> ExistingService | None:
     home = home.resolve()
     if home != root and home.parent != root / "profiles":
         raise RuntimeStartError("profile_mismatch")
-    # A normal named profile belongs to the root multiplexer. Returning None
-    # lets ensure select its host, including a first boot with no saved verdict.
-    if home != root and implied_host_root(home) == root:
-        return None
     profile = "default" if home == root else home.name
     manager = S6ServiceManager()
     service_name = f"gateway-{profile}"
-    if not (manager.scandir / service_name).is_dir():
+    slot = manager.scandir / service_name
+    # A named profile without its own slot may be served by the root.
+    if not _exists(slot) and home != root and implied_host_root(home) == root:
+        return None
+    if not slot.is_dir():
         raise RuntimeStartError("service_manager_unavailable")
-    return ExistingService("s6", (service_name,), manager.is_running(service_name))
+    return ExistingService("s6", (service_name,), manager.is_running(
+        service_name, timeout=min(remaining(deadline), 5)))
 
 
 def _launchd(home: Path, deadline: float) -> ExistingService | None:
@@ -269,29 +269,15 @@ def _windows_task_name(home: Path) -> str:
     return f"Hermes_Gateway{'_' + suffix if suffix else ''}"
 
 
-def refresh_ready_owner_launcher(home: Path, observed) -> None:
-    """Repair a ready owner's logon launcher (``refresh_dead_launcher``). Ensure returns a ready owner
-    before discovery, yet one can run on the new payload while its launcher still names the deleted
-    interpreter: started by ``hermes gateway start``, or the old payload removed once it outlived it."""
-    if observed.state != "ready" or sys.platform != "win32":
-        return
-    from hermes_cli.gateway_runtime import control_home_for
-    from hermes_cli.gateway_windows import refresh_dead_launcher
-    owner = control_home_for(home, observed.endpoint)
-    refresh_dead_launcher(owner, _windows_task_name(owner))
-
-
 def _windows(home: Path, deadline: float) -> ExistingService | None:
-    from hermes_cli.gateway_windows import _decode_schtasks_output, refresh_dead_launcher
+    from hermes_cli.gateway_windows import _decode_schtasks_output
     name = _windows_task_name(home)
-    # Before the task runs it, and for the next logon: a Store update deletes the launcher's interpreter.
-    refresh_dead_launcher(home, name)
 
     def query(refusal: str, *argv: str) -> str:
         # schtasks/whoami write the console code page, and /XML declares UTF-16 over those bytes:
         # decode like the drift check does (#116193) instead of the locale codec or raw bytes (#139083).
         result = _run(list(argv), deadline, encoding=None)
-        if result.returncode:
+        if result.returncode or result.stdout is None:
             output = _decode_schtasks_output(result.stderr or result.stdout or b"")
             raise RuntimeStartError(refusal, detail=_child_failure(argv, result.returncode, output))
         return _decode_schtasks_output(result.stdout or b"")
@@ -368,7 +354,7 @@ def _refresh_legacy_service(service: ExistingService, *, deadline: float) -> boo
 
 
 def start_existing_gateway_service(service: ExistingService, *, deadline: float) -> None:
-    """Request start once; only live control readiness can establish success."""
+    """Start a verified service on an explicit operator request."""
     if service.stale_definition is not None:
         try:
             if _refresh_legacy_service(service, deadline=deadline):

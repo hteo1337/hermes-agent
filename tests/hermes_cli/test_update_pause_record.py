@@ -297,6 +297,14 @@ def test_startup_recovery_follows_the_parsed_command_not_raw_argv(tmp_path, argv
     assert (_record_files(tmp_path) == []) is recovers, out
 
 
+def test_ensure_does_not_run_paused_service_recovery(monkeypatch):
+    from hermes_cli import update_pause_record
+
+    monkeypatch.setattr(update_pause_record, "retire_redundant",
+                        lambda: pytest.fail("ensure tried to reconcile paused services"))
+    update_pause_record.recover(["gateway", "ensure"])
+
+
 _HOLDER = """
     import subprocess, sys, time
     from hermes_cli.update_lock import UpdateLock

@@ -242,6 +242,9 @@ class MCPServerHealthMixin:
     def _stdio_children_dead(self) -> bool:
         """True when every stdio child we spawned has exited. Best-effort: False (unknown → don't
         fail fast) for HTTP, no captured PIDs, missing psutil, or a failed probe."""
+        proc = getattr(self, "_stdio_process", None)
+        if proc is not None:
+            return proc.poll() is not None
         pids = getattr(self, "_stdio_child_pids", None)
         if not pids or self._is_http():
             return False

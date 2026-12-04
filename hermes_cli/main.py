@@ -508,6 +508,9 @@ if _gateway_owner_candidate:
             _retire_startup_deadline(redirect=True)
         else:
             _gateway_deadline_config.configure(env=_boot_env)
+            if not any(flag.startswith("--ex") and "--external-supervisor".startswith(flag)
+                       for flag in sys.argv[1:]):
+                _gateway_deadline_config.prepare_run_startup_policy()
             try:
                 from hermes_startup_watchdog import arm_startup_watchdog as _arm_sw
 

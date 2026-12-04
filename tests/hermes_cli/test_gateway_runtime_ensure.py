@@ -88,7 +88,7 @@ def test_ensure_waits_for_real_control_owner_without_claiming_pending_is_ready(t
 
 
 @pytest.mark.platforms("linux")
-def test_installed_service_start_is_nonmutating_and_failed_manager_never_spawns(tmp_path, monkeypatch):
+def test_installed_service_and_failed_manager_never_start_from_ensure(tmp_path, monkeypatch):
     from hermes_cli import gateway as gw, gateway_runtime as runtime
 
     assert callable(getattr(runtime, "ensure_gateway_runtime", None))
@@ -129,22 +129,82 @@ def test_installed_service_start_is_nonmutating_and_failed_manager_never_spawns(
     assert all(any(arg in {"show", "show-environment"} for arg in json.loads(line)) for line in calls.read_text().splitlines())
     (tmp_path / "single").touch()
     result = runtime.ensure_gateway_runtime(home, timeout=3.0)
-    assert result.state == "starting" and result.reason_code == "deadline"
-    assert sum("start" in json.loads(line) for line in calls.read_text().splitlines()) == 1
+    assert result.state == "inaccessible" and result.reason_code == "service_owner_unavailable"
+    assert "systemd" in result.detail
+    assert sum("start" in json.loads(line) for line in calls.read_text().splitlines()) == 0
     assert unit.read_bytes() == original
     assert not (home / "logs").exists()
     (tmp_path / "fail").touch()
     result = runtime.ensure_gateway_runtime(home, timeout=3.0)
     assert result.state == "inaccessible" and result.reason_code == "service_manager_unavailable"
     assert "private-supervisor-token" not in repr(result)
-    assert sum("start" in json.loads(line) for line in calls.read_text().splitlines()) == 1
+    assert sum("start" in json.loads(line) for line in calls.read_text().splitlines()) == 0
     assert not (home / "logs").exists()
     (tmp_path / "stall").touch()
     before = time.monotonic()
     result = runtime.ensure_gateway_runtime(home, timeout=3.0)
     assert result.reason_code == "deadline"
     assert time.monotonic() - before < 6
-    assert sum("start" in json.loads(line) for line in calls.read_text().splitlines()) == 1
+    assert sum("start" in json.loads(line) for line in calls.read_text().splitlines()) == 0
+
+
+@pytest.mark.parametrize("service_at_host", [False, True], ids=["requested-home", "multiplexer"])
+def test_ensure_waits_if_either_home_has_an_installed_service(tmp_path, monkeypatch, service_at_host):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_multiplex as multiplex
+    from hermes_cli import gateway_runtime_service as service, gateway_runtime_start as start
+
+    home = tmp_path / "profiles" / "worker"
+    home.mkdir(parents=True)
+    service_home = tmp_path if service_at_host else home
+    searched = []
+
+    def installed(target, *, deadline):
+        searched.append(target)
+        if target == service_home:
+            return service.ExistingService("systemd", ("unused",), home=target)
+        return None
+
+    def unexpected_start(*args, **kwargs):
+        pytest.fail("ensure tried to start an installed service or its unmanaged competitor")
+
+    monkeypatch.setattr(multiplex, "multiplexer_serves_home", lambda _home: tmp_path)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
+    monkeypatch.setattr(service, "discover_existing_gateway_service", installed)
+    monkeypatch.setattr(service, "start_existing_gateway_service", unexpected_start)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", unexpected_start)
+
+    result = runtime.ensure_gateway_runtime(home, timeout=0.3)
+
+    assert (result.state, result.reason_code) == ("inaccessible", "service_owner_unavailable")
+    assert searched == ([home, tmp_path] if service_at_host else [home])
+
+
+@pytest.mark.platforms("macos")
+def test_ensure_one_off_launch_never_removes_an_earlier_job(tmp_path, monkeypatch):
+    import plistlib
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway_launchd_runtime as launchd, gateway_runtime as runtime
+    from hermes_cli import gateway_runtime_service as service
+
+    calls = []
+
+    def launchctl(verb, *args, **kwargs):
+        calls.append(verb)
+        if verb == "bootstrap":
+            body = plistlib.loads(Path(args[1]).read_bytes())
+            command = " ".join(body["ProgramArguments"])
+            assert "--no-supervise" in command
+            assert "--replace" not in command
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(launchd, "_launchctl", launchctl)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    states = iter(("absent", "absent", "ready"))
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery(next(states)))
+
+    assert runtime.ensure_gateway_runtime(tmp_path / "profile", timeout=2).state == "ready"
+    assert calls == ["bootstrap", "print"]
 
 
 @pytest.mark.platforms("linux")

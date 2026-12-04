@@ -32,8 +32,6 @@ class ControlRequestDispatcher:
         executor = self._producers if producer else self._controls
         return await asyncio.get_running_loop().run_in_executor(executor, copy_context().run, handler, raw, peer)
 
-    def close(self) -> None:
-        # Never run queued mutations after listener shutdown. In-flight handlers retain
-        # their existing RPC deadlines; waiting for them here could block the owner loop.
-        self._producers.shutdown(wait=False, cancel_futures=True)
-        self._controls.shutdown(wait=False, cancel_futures=True)
+    def close(self, *, wait: bool = False) -> None:
+        self._producers.shutdown(wait=wait, cancel_futures=True)
+        self._controls.shutdown(wait=wait, cancel_futures=True)

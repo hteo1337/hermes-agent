@@ -786,6 +786,7 @@ class TestImport:
             "gateway.pid": "9999",
             "cron.pid": "8888",
             "gateway.lock": "7777",
+            "gateway.lock.json": '{"hermes_home": "foreign"}',
             "processes.json": '{"stale": true}',
         })
 
@@ -800,7 +801,9 @@ class TestImport:
         # No foreign runtime file is installed. Maintenance creates a local lock
         # inode which must remain after release, or concurrent openers can split ownership.
         assert not (hermes_home / "cron.pid").exists()
-        lock = json.loads((hermes_home / "gateway.lock").read_text())
+        from gateway.status import _read_gateway_lock_record
+
+        lock = _read_gateway_lock_record(hermes_home / "gateway.lock")
         from gateway.runtime_ownership import canonical_home  # the identity the lock stores (normcase)
         assert lock["hermes_home"] == str(canonical_home(hermes_home))
 

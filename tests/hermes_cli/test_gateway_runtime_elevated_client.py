@@ -3,8 +3,8 @@
 The unmanaged start inherits the client's token. A Desktop or terminal run as administrator, with no
 Scheduled Task registered, started a gateway every normal Hermes window then refused as
 ``gateway_elevated``, until someone stopped it from an admin prompt. A registered task starts under
-its own principal, not the client's token, so that path stays open. The remedy names only a normal
-window: a task registered through the UAC hand-off can itself start the gateway elevated (#152218).
+its own principal, so ensure can observe it separately from the client's token. The remedy names
+only a normal window: a task registered through the UAC hand-off can itself start the gateway elevated (#152218).
 An administrator with no split token (UAC off, the built-in Administrator) has no normal window to
 lock out, so that client still starts its gateway.
 """
@@ -45,7 +45,7 @@ def test_detached_restart_from_an_elevated_client_names_the_remedy(tmp_path, cap
     assert elevated == []
 
 
-def test_an_elevated_client_still_starts_the_registered_task(tmp_path, monkeypatch, elevated):
+def test_an_elevated_client_only_observes_the_registered_task(tmp_path, monkeypatch, elevated):
     from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
 
     task = service.ExistingService("windows", ("schtasks.exe", "/Run", "/TN", "Hermes_Gateway"))
@@ -55,7 +55,7 @@ def test_an_elevated_client_still_starts_the_registered_task(tmp_path, monkeypat
     before = time.monotonic()
     result = runtime.ensure_gateway_runtime(tmp_path / "profile", timeout=1.0)
 
-    assert started == [task] and result.reason_code != "client_elevated"
+    assert started == [] and result.reason_code == "service_owner_unavailable"
     assert time.monotonic() - before < 10 and elevated == []
 
 

@@ -19,7 +19,9 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
 from hermes_cli._subprocess_compat import windows_detach_flags
-from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
+from hermes_cli.process_identity import (
+    gateway_guarded_owner, gateway_startup_active, release_process_group_once_empty, spawn_owned,
+)
 from hermes_constants import (ensure_private_store, find_node_executable, get_hermes_dir, with_hermes_node_path)
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -189,20 +191,18 @@ def _unlink_quietly(path: Path) -> None:
 
 
 def _read_bridge_pidfile(session_path: Path) -> tuple:
-    """``(pid, kernel_start_time, port)`` from ``bridge.pid``; all ``None`` when absent or unparseable.
-    Line 1 = pid, optional line 2 = kernel start time, optional line 3 = the ``--port`` it was spawned
-    with (legacy files: pid only, or pid + start time)."""
+    """Read PID, start time, port and the optional observation-only guardian marker."""
     pid_file = session_path / "bridge.pid"
     if not pid_file.exists():
-        return None, None, None
+        return None, None, None, False
     try:
         lines = [ln.strip() for ln in pid_file.read_text(encoding="utf-8-sig").split("\n")]
         pid = int(lines[0])
         recorded_start = int(lines[1]) if len(lines) > 1 and lines[1] else None
         recorded_port = int(lines[2]) if len(lines) > 2 and lines[2] else None
     except (ValueError, OSError, TypeError, IndexError):
-        return None, None, None
-    return pid, recorded_start, recorded_port
+        return None, None, None, False
+    return pid, recorded_start, recorded_port, lines[3:4] == ["guarded"]
 
 
 def _kill_stale_bridge_by_pidfile(session_path: Path) -> None:
@@ -211,7 +211,9 @@ def _kill_stale_bridge_by_pidfile(session_path: Path) -> None:
     pid_file = session_path / "bridge.pid"
     if not pid_file.exists():
         return
-    pid, recorded_start, _ = _read_bridge_pidfile(session_path)
+    pid, recorded_start, _, guarded = _read_bridge_pidfile(session_path)
+    if guarded:
+        return
     if pid is None:
         _unlink_quietly(pid_file)
         return
@@ -237,13 +239,16 @@ def _kill_stale_bridge_by_pidfile(session_path: Path) -> None:
     _unlink_quietly(pid_file)
 
 
-def _write_bridge_pidfile(session_path: Path, pid: int, port: Optional[int] = None) -> None:
+def _write_bridge_pidfile(session_path: Path, pid: int, port: Optional[int] = None, *, guarded: bool = False) -> None:
     """Write the bridge PID plus its kernel start time (line 2) for identity-checked cleanup, and the
     port it listens on (line 3) so a secondary adopts only the endpoint that process actually serves."""
     with suppress(OSError):
         from gateway.status import get_process_start_time
         start = get_process_start_time(pid)
-        text = str(pid) if start is None else f"{pid}\n{start}" + ("" if port is None else f"\n{port}")
+        if guarded:
+            text = f"{pid}\n{start or ''}\n{port or ''}\nguarded"
+        else:
+            text = str(pid) if start is None else f"{pid}\n{start}" + ("" if port is None else f"\n{port}")
         (session_path / "bridge.pid").write_text(text, encoding="utf-8")
 
 
@@ -339,6 +344,9 @@ def _fmt_uptime(seconds) -> str:
 
 def _terminate_bridge_process(proc, *, force: bool = False) -> None:
     """Terminate the bridge process using process-tree semantics where possible."""
+    if callable(getattr(type(proc), "cancel", None)):
+        proc.cancel()
+        return
     action = "kill" if force else "terminate"
     if _IS_WINDOWS:
         try:
@@ -539,6 +547,8 @@ def check_whatsapp_requirements() -> bool:
     WhatsApp requires a Node.js bridge for most implementations.
     """
     _node = find_node_executable("node")
+    if gateway_startup_active():
+        return _node is not None
     if not _node:
         from pm import lazy_installs_allowed
 
@@ -571,6 +581,8 @@ def ensure_aiohttp() -> Optional[tuple[str, bool]]:
     except ImportError as exc:
         if not isinstance(exc, ModuleNotFoundError):
             return str(exc), False  # present but broken: PM sees it as installed, reinstalling is the user's call
+    if gateway_startup_active():
+        return "the standalone gateway requires aiohttp to be installed before startup", False
     from pm.environments import running_from_selected_environment
     from pm.environments_adopt import restart_needed
     from pm.extras import ensure_import
@@ -713,6 +725,13 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 return True
         except OSError:
             pass
+        if gateway_startup_active():
+            self._set_fatal_error(
+                "whatsapp_npm_install_failed",
+                "Standalone gateway startup requires installed WhatsApp dependencies. Run `hermes whatsapp` first.",
+                retryable=False,
+            )
+            return False
         print(f"[{self.name}] Installing WhatsApp bridge dependencies...")
         detail = ""
         try:  # Default 300s accommodates slow systems like an Unraid NAS.
@@ -954,6 +973,10 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Start (or adopt) the Node.js bridge and wait for it to be ready."""
         if find_node_executable("node") is None:
+            if gateway_startup_active():
+                self._set_fatal_error("whatsapp_node_missing", "Install Node.js before standalone gateway startup.",
+                                      retryable=False)
+                return False
             import pm
 
             try:
@@ -1012,9 +1035,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 return False
             # The reaps below block for up to their SIGTERM grace each; off the loop so every other
             # platform on this gateway keeps running while a slow bridge exits.
-            if not secondary or prior_bridge_is_ours:
+            if not gateway_guarded_owner() and (not secondary or prior_bridge_is_ours):
                 await asyncio.to_thread(_kill_stale_bridge_by_pidfile, self._session_path)
-            if not secondary:
+            if not secondary and not gateway_guarded_owner():
                 if self._bridge_probe_timed_out or self._bridge_holder_unproven:
                     if await self._unidentified_holder_remains():
                         return False
@@ -1036,7 +1059,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             self._bridge_process = _spawn_bridge_process(
                 [node, str(bridge_path), "--port", str(self._bridge_port), "--session", str(self._session_path),
                  "--mode", _wenv("WHATSAPP_MODE", "self-chat")], bridge_log_fh, bridge_env, store_umask)
-            _write_bridge_pidfile(self._session_path, self._bridge_process.pid, self._bridge_port)
+            _write_bridge_pidfile(self._session_path, self._bridge_process.pid, self._bridge_port,
+                                  guarded=callable(getattr(type(self._bridge_process), "cancel", None)))
             _write_bridge_fingerprint(self._session_path, _bridge_config_fingerprint(bridge_env, self._bridge_package_hash()))
             if not await self._wait_for_bridge():
                 return False
@@ -1158,7 +1182,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                         await asyncio.to_thread(self._bridge_process.wait, _SIGTERM_GRACE_S)
             except Exception as e:
                 print(f"[{self.name}] Error stopping bridge: {e}")
-            if not _IS_WINDOWS and self._bridge_process.poll() is not None:
+            if (not _IS_WINDOWS and not callable(getattr(type(self._bridge_process), "cancel", None))
+                    and self._bridge_process.poll() is not None):
                 # Stopped by us; a bridge we failed to stop stays covered by the owner-death supervisor.
                 # (POSIX only: Windows has no supervised group, and its stop path stays as on main.)
                 release_process_group_once_empty(self._bridge_process.pid, timeout=0)

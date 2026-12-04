@@ -12,6 +12,7 @@ Resolution order:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -206,6 +207,15 @@ def _stamp_version_info() -> VersionInfo | None:
 # --- Git provenance (source/dev installs) -----------------------------------
 
 
+def read_startup_checkout_sha(repo_dir: Path) -> str | None:
+    """Read the checkout head during startup, when Git helpers cannot run."""
+    from hermes_cli.main import _read_git_revision_fingerprint
+
+    fingerprint = _read_git_revision_fingerprint(repo_dir)
+    sha = fingerprint.rsplit(":", 1)[-1] if fingerprint else ""
+    return sha if re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha) else None
+
+
 def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> VersionInfo:
     commit = _run_git(repo_dir, "rev-parse", "HEAD")
     # A detached HEAD has no branch. Leave the field None: every formatter
@@ -303,7 +313,14 @@ def get_version_info() -> VersionInfo:
     if info is None:
         repo_dir = _resolve_repo_dir()
         if repo_dir is not None:
-            info = _git_version_info(repo_dir)
+            from hermes_cli.process_identity import gateway_startup_active
+
+            if gateway_startup_active():
+                sha = read_startup_checkout_sha(repo_dir)
+                if sha:
+                    info = VersionInfo("unknown", f"git.{sha[:7]}", None, sha, None, "git")
+            else:
+                info = _git_version_info(repo_dir)
 
     # 3. Unknown — no stamp, no git
     if info is None:

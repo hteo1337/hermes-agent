@@ -121,6 +121,12 @@ def exec_environment():
     return env
 
 
+def claim_budget_deadline() -> float:
+    """Leave a small window to report a bounded cleanup refusal before SIGALRM."""
+    now = time.monotonic()
+    return max(now, _deadline - 0.1) if _state == "starting" else now + DEFAULT_SECONDS
+
+
 def configured_seconds() -> float | None:
     return _configured_seconds
 

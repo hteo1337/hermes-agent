@@ -1,9 +1,7 @@
-"""A launcher whose interpreter is gone is re-rendered on the next ensure (#150448).
+"""Read-only Windows service discovery and explicit repair of a dead launcher (#150448).
 
 A Store (MSIX) update replaces the versioned payload folder the gateway launcher's ``python.exe``
-lives in. Nothing that runs on a Store install re-rendered the launcher afterwards, so the logon
-task or Startup entry ran a dead launcher, and an ensure that started the registered task waited out
-its deadline with no gateway.
+lives in. A logon task or Startup entry can still point at that launcher.
 """
 import shutil
 import time
@@ -66,24 +64,24 @@ def _fake_schtasks(monkeypatch, *, task=None):
     monkeypatch.setattr(service, "_run", run)
 
 
-def test_ensure_rerenders_the_task_launcher_before_running_it(store_update, monkeypatch):
+def test_task_discovery_leaves_the_task_launcher_unchanged(store_update, monkeypatch):
     _fake_schtasks(monkeypatch, task=store_update)
 
     found = service._windows(store_update.home, time.monotonic() + 5)
 
     assert found is not None and found.start_argv[-1] == store_update.name
-    assert _interpreter(store_update.vbs) == str(store_update.new)
-    assert str(store_update.old.parents[2]) not in store_update.cmd.read_text(encoding="utf-8")
+    assert _interpreter(store_update.vbs) == str(store_update.old)
+    assert str(store_update.old.parents[2]) in store_update.cmd.read_text(encoding="utf-8")
 
 
-def test_ensure_rerenders_the_startup_entry_launcher(store_update, monkeypatch):
+def test_task_discovery_leaves_the_startup_entry_launcher_unchanged(store_update, monkeypatch):
     _fake_schtasks(monkeypatch)
 
     assert service._windows(store_update.home, time.monotonic() + 5) is None
-    assert _interpreter(store_update.vbs) == str(store_update.new)
+    assert _interpreter(store_update.vbs) == str(store_update.old)
 
 
-def test_an_unreadable_cmd_helper_blocks_neither_discovery_nor_the_vbs(store_update, monkeypatch):
+def test_an_unreadable_cmd_helper_does_not_block_discovery(store_update, monkeypatch):
     _fake_schtasks(monkeypatch, task=store_update)
     store_update.cmd.unlink()
     store_update.cmd.mkdir()  # exists, but reading or replacing it raises OSError
@@ -91,7 +89,7 @@ def test_an_unreadable_cmd_helper_blocks_neither_discovery_nor_the_vbs(store_upd
     found = service._windows(store_update.home, time.monotonic() + 5)
 
     assert found is not None and found.start_argv[-1] == store_update.name
-    assert _interpreter(store_update.vbs) == str(store_update.new)
+    assert _interpreter(store_update.vbs) == str(store_update.old)
 
 
 def test_an_unstattable_interpreter_does_not_stop_discovery(store_update, monkeypatch):
@@ -114,8 +112,7 @@ def test_an_unstattable_interpreter_does_not_stop_discovery(store_update, monkey
 
 
 def test_a_named_profile_client_renders_the_root_launcher_for_the_root(store_update, monkeypatch):
-    """A named profile's ensure discovers its multiplexer's service, so the repair runs for the root's
-    home from a process whose active home is the profile: the launcher must still be the root's own."""
+    """Repairing the root from a named profile preserves the root's launcher binding."""
     installed = gateway_windows._render_launchers(gateway_windows._launcher_settings(store_update.home), store_update.cmd)
     profile = store_update.home / "profiles" / "work"
     profile.mkdir(parents=True)
@@ -127,7 +124,7 @@ def test_a_named_profile_client_renders_the_root_launcher_for_the_root(store_upd
 
 
 def test_the_repair_keeps_the_installed_home_spelling(store_update, monkeypatch):
-    """Ensure passes the canonical (resolved) home, but install wrote the configured spelling, which may
+    """The repair accepts the canonical (resolved) home, but install wrote the configured spelling, which may
     be a link to the real directory (as ``%LOCALAPPDATA%\\hermes`` can be): the repair keeps that spelling."""
     link = store_update.home.parent / "hermes-link"
     try:
