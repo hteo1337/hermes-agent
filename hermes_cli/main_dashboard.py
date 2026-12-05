@@ -17,6 +17,7 @@ from typing import NoReturn
 from hermes_cli.cli_output import line_input
 from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.venv_sync import decode_relaunch_argv
 
 _PRE_BUILD_HINT = "  Pre-build first:  pnpm install --frozen-lockfile --filter web... && pnpm --dir web run build"
 
@@ -44,28 +45,44 @@ def _find_stale_dashboard_pids(*, exclude_pids: set[int] | None = None,
     return _pids_owned_by_hermes_home(pids, scope_home) if scope_home else pids
 
 
-def _parse_dashboard_runtime(command: str) -> tuple[str, str, int] | None:
+def _parse_dashboard_runtime(command: str | list[str]) -> tuple[str, str, int] | None:
     """Best-effort parse of a dashboard/server cmdline into mode, host, and port.
 
     The mode is the canonical holder subcommand, never an argv substring: this gates the launchd
     backend inventory (a kill + kickstart path) and ``--status`` (#121156).
     """
     from hermes_cli.update_cmd_windows import _hermes_holder_subcommand
-    mode = _hermes_holder_subcommand(command)
+    command_line = shlex.join(command) if isinstance(command, list) else command
+    mode = _hermes_holder_subcommand(command_line)
     if mode not in ("dashboard", "serve"):
         return None
 
     port = 9119
     host = "127.0.0.1"
 
-    port_match = re.search(r"(?:^|\s)--port(?:=|\s+)(\d+)", command)
+    if argv := decode_relaunch_argv(command):
+        options: dict[str, str] = {}
+        for token, following in zip(argv[1:], [*argv[2:], ""]):
+            if token == "--":
+                break
+            flag, equals, value = token.partition("=")
+            if flag in ("--host", "--port") and flag not in options:
+                options[flag] = value if equals else following
+        host = options.get("--host") or host
+        try:
+            port = int(options.get("--port") or port)
+        except ValueError:
+            return None
+        return mode, host, port
+
+    port_match = re.search(r"(?:^|\s)--port(?:=|\s+)(\d+)", command_line)
     if port_match:
         try:
             port = int(port_match.group(1))
         except ValueError:
             return None
 
-    host_match = re.search(r"(?:^|\s)--host(?:=|\s+)(\"[^\"]+\"|'[^']+'|\S+)", command)
+    host_match = re.search(r"(?:^|\s)--host(?:=|\s+)(\"[^\"]+\"|'[^']+'|\S+)", command_line)
     if host_match:
         host = host_match.group(1).strip("\"'") or "127.0.0.1"
 

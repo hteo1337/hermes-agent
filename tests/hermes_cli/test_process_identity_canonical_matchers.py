@@ -95,3 +95,20 @@ def test_dashboard_runtime_parse_refuses_the_decoy_and_reads_a_real_backend():
     assert _parse_dashboard_runtime(BACKENDS[0]) == ("serve", "127.0.0.1", 0)
     # launchd ProgramArguments arrive ``shlex.join``ed: a quoted path with spaces is still the entry.
     assert _parse_dashboard_runtime("'/Users/a b/venv/bin/hermes' dashboard --port 9200") == ("dashboard", "127.0.0.1", 9200)
+
+
+def test_relaunched_backend_address_uses_logical_argv(tmp_path):
+    import shlex
+
+    from hermes_cli.gateway_migrate_backends_plan import backend_address
+    from hermes_cli.main_dashboard import _parse_dashboard_runtime
+    from hermes_cli.venv_sync import relaunch_command
+
+    python = tmp_path / "venv" / "bin" / "python"
+    args = [str(tmp_path / "hermes_cli" / "main.py"), "serve",
+            "--host", "100.96.181.112", "--port", "9219"]
+    argv = relaunch_command(python, tmp_path, args, [str(python), *args], "hermes_cli.main")
+
+    assert backend_address(argv) == ("100.96.181.112", 9219)
+    assert _parse_dashboard_runtime(shlex.join(argv)) == ("serve", "100.96.181.112", 9219)
+    assert _parse_dashboard_runtime(" ".join(argv)) == ("serve", "100.96.181.112", 9219)

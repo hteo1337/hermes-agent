@@ -7,11 +7,14 @@ remain build-owned. ``--check`` is passive and never provisions tools.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
+from gateway.status_inline_source import inline_source_flag_index
 from hermes_cli.steward import UPDATE_MECHANISMS
 
 
@@ -719,6 +722,47 @@ def relaunch_command(
         # importable modules named '__main__'. run_path handles both shapes.
         body = f"runpy.run_path({str(Path(argv[0]).absolute())!r}, run_name='__main__')"
     return [str(python), *options, "-I", "-c", prefix + body]
+
+
+def decode_relaunch_argv(command: str | list[str]) -> list[str] | None:
+    """Recover the literal argv emitted by relaunch_command without running its source."""
+    if isinstance(command, str):
+        if "sys._hermes_relaunched" not in command:
+            return None
+        # ps can flatten the source into the command line without shell quoting.
+        prefix, _, source = command.partition(" -c ")
+        try:
+            command = (
+                [*shlex.split(prefix), "-c", source]
+                if source.startswith("import sys, runpy;") else shlex.split(command)
+            )
+        except ValueError:
+            return None
+
+    index = inline_source_flag_index(command)
+    if index is None or command[index:index + 1] != ["-c"] or index + 2 != len(command):
+        return None
+    source = command[index + 1]
+    if "sys._hermes_relaunched" not in source:
+        return None
+    try:
+        body = ast.parse(source).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+
+    assignments = {}
+    for statement in body:
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+            target = statement.targets[0]
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "sys":
+                assignments[target.attr] = statement.value
+    marker = assignments.get("_hermes_relaunched")
+    argv = assignments.get("argv")
+    if not (isinstance(marker, ast.Constant) and marker.value is True and isinstance(argv, ast.List)):
+        return None
+    if not argv.elts or any(not isinstance(arg, ast.Constant) or not isinstance(arg.value, str) for arg in argv.elts):
+        return None
+    return ast.literal_eval(argv)
 
 
 def main(argv: list | None = None) -> int:
