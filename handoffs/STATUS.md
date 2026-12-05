@@ -1,7 +1,7 @@
-# TH1-3152 status
-- Fixed both follow-up review findings on `dispatch/TH1-3152` at `6313928508e`. Changes are uncommitted for the lead. The existing `tools/env_probe.py` diff is preserved.
-- Systemd discovery validates inherited `XDG_RUNTIME_DIR` before probing units and uses the current UID's runtime directory when the inherited path is unusable.
-- POSIX lock metadata is staged and fsynced in the reserved profile. The atomic rename replaces the metadata directory entry itself and keeps the flock inode stable.
-- Both new tests failed on `6313928508e` with only the tests added. The original focused run passed 13 assertions and the new run passed 2. Both runners exited 1 when the macOS sandbox denied the pytest teardown process census.
-- Pinned Ruff 0.15.22 passed on all changed Python files. `git diff --check` passed. Commands and logs are in `.th1-3152-scratch/run-review-*.sh` and `.th1-3152-scratch/review-blockers-*.txt`.
-- Lead next: commit and confirm the review. Real managed restart and macOS/Linux/WSL acceptance remain outside this run.
+# TH1-3202 status
+- Branch `fix/TH1-3202-relaunch-argv-address` off `base/v0.23.4` (99f655adc72).
+- `decode_relaunch_argv` (venv_sync, next to `relaunch_command`) recovers the logical argv from the relaunch `-c` source via `ast`/`literal_eval`, never exec; `_parse_dashboard_runtime` reads host/port from it. All other command lines parse as before.
+- Regression `test_relaunched_backend_address_uses_logical_argv` failed on base (127.0.0.1:9119) and passes with the fix.
+- Real path: `backend_address` on the m4 relaunch argv → `100.96.181.112:9119`.
+- Relevant suite (unsandboxed, same files on base and fix): identical 30 pre-existing failures/errors on both, none new.
+- Next: Teo's security-lane merge, then deploy to the fleet.
