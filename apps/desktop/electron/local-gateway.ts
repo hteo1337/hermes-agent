@@ -678,10 +678,11 @@ async function readControlPointer(home: string, pointer: string): Promise<string
   return target
 }
 
-async function resolveControlSocket(home: string): Promise<string> {
+/** null: hand the mint to Python, whose connect_private checks the listener's peer uid (Node cannot). */
+async function resolveControlSocket(home: string): Promise<string | null> {
   const generation = await controlGeneration(home)
 
-  if (generation) {return readControlPointer(home, path.join(home, `gateway.sock.path.${generation}`))}
+  if (generation) {return pythonTicketClient ? null : readControlPointer(home, path.join(home, `gateway.sock.path.${generation}`))}
   const socketPath = path.join(home, 'gateway.sock')
 
   try { await privateNode(socketPath, 'socket') } catch (error) {
@@ -723,8 +724,6 @@ export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose:
   }
 
   if (groupWritable.length) {return mintGroupWritableHome(endpoint, purpose, groupWritable)}
-  // Node cannot read the listener's peer uid: a generation gateway mints through Python's connect_private.
-  if (pythonTicketClient && await controlGeneration(controlHome)) {return mintWithPython(pythonTicketClient, endpoint, purpose)}
 
   const deadline = performance.now() + 5000
   const backoff = [100, 250]
@@ -732,6 +731,9 @@ export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose:
   for (let attempt = 0; ; attempt++) {
     try {
       const socketPath = await resolveControlSocket(controlHome)
+
+      if (socketPath === null && pythonTicketClient) {return await mintWithPython(pythonTicketClient, endpoint, purpose)}
+      if (socketPath === null) {throw new Error('Gateway ticket client is not configured')}
       const remaining = deadline - performance.now()
 
       if (remaining <= 0) {throw new Error('Gateway ticket deadline')}
