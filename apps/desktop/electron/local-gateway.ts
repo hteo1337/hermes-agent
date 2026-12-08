@@ -723,6 +723,8 @@ export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose:
   }
 
   if (groupWritable.length) {return mintGroupWritableHome(endpoint, purpose, groupWritable)}
+  // Node cannot read the listener's peer uid: a generation gateway mints through Python's connect_private.
+  if (pythonTicketClient && await controlGeneration(controlHome)) {return mintWithPython(pythonTicketClient, endpoint, purpose)}
 
   const deadline = performance.now() + 5000
   const backoff = [100, 250]

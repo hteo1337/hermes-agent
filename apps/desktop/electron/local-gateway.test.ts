@@ -207,7 +207,7 @@ test.skipIf(process.platform === 'win32')('a generation gateway is reached throu
   const path = await import('node:path')
   const net = await import('node:net')
   const crypto = await import('node:crypto')
-  const { mintLocalGatewayTicket } = await import('./local-gateway')
+  const { configurePythonGatewayTicketClient, mintLocalGatewayTicket } = await import('./local-gateway')
   const home = await shortSocketTmpDir('desktop-gen-')
   const runtime = await shortSocketTmpDir('hgw-')
   const generation = 'a'.repeat(32)
@@ -229,9 +229,12 @@ test.skipIf(process.platform === 'win32')('a generation gateway is reached throu
 
   try {
     expect(await mintLocalGatewayTicket(endpoint, 'native-http')).toBe('generation-grant')
+    configurePythonGatewayTicketClient(async () => 'peer-checked-grant')
+    expect(await mintLocalGatewayTicket(endpoint, 'native-http')).toBe('peer-checked-grant')
     await fs.writeFile(path.join(home, 'gateway.pid'), JSON.stringify({ pid: 1, generation: '../escape' }), { mode: 0o600 })
     await expect(mintLocalGatewayTicket(endpoint, 'native-http')).rejects.toThrow('Invalid gateway control pointer')
   } finally {
+    configurePythonGatewayTicketClient(undefined as never)
     await new Promise<void>(resolve => server.close(() => resolve()))
     await fs.rm(home, { recursive: true, force: true })
     await fs.rm(runtime, { recursive: true, force: true })
