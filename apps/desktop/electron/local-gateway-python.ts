@@ -21,8 +21,10 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 with redirect_stdout(sys.stderr):
-    # Every entry point imports it first: a source install's dependencies reach sys.path only here.
-    import hermes_bootstrap
+    # Read the committed dependency env only: hermes_bootstrap would also repair, sync and re-exec.
+    from pm.environments import committed_venv, site_packages
+    _deps = committed_venv(Path(sys.modules['pm.environments'].__file__).resolve().parents[1])
+    if _deps is not None: sys.path.append(str(site_packages(_deps)))
     from hermes_cli.gateway_client import _session_ticket
     from hermes_cli.gateway_runtime_discovery import DiscoveryError, _private_node
 while True:
