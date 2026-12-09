@@ -47,9 +47,7 @@ def test_telegram_same_second_edits_get_distinct_revisions():
     """``edit_date`` is whole seconds: two edits inside one second must still key apart, while a
     redelivered edit keeps its key (the admission above then replays it once)."""
     from plugins.platforms.telegram.adapter import TelegramAdapter
-    adapter = object.__new__(TelegramAdapter)
-    adapter.platform = Platform.TELEGRAM
-    adapter.config = PlatformConfig(enabled=True, token='***', extra={})
+    adapter = TelegramAdapter(PlatformConfig(enabled=True))
     sent = datetime(2026, 10, 18, 2, 5, tzinfo=UTC)
 
     def event(text, edit_date, update_id):
