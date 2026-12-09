@@ -8,7 +8,8 @@ locks and blocked the replacement gateway.  ``_snapshot_gateway_children`` /
 gateway's descendants while it is still alive, and reaps them (best-effort,
 identity-aware) only after the main PID is confirmed dead.
 
-Also asserts the takeover/reap machinery stays gated on explicit --replace.
+The startup guardian owns descendants of a generation-aware gateway during
+same-home replacement.
 """
 
 import json
@@ -167,11 +168,10 @@ class TestScopedLockTakeoverReapsChildren:
 
 
 @pytest.mark.asyncio
-async def test_start_gateway_replace_reaps_old_gateway_children_posix(
+async def test_start_gateway_replace_leaves_guarded_children_to_the_guardian(
     monkeypatch, tmp_path
 ):
-    """--replace snapshots the old gateway's children before SIGTERM and
-    reaps them after the main PID is confirmed dead (POSIX path)."""
+    """Same-home replacement stops the owner without sweeping guarded children."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     events = []
@@ -200,7 +200,7 @@ async def test_start_gateway_replace_reaps_old_gateway_children_posix(
     _pid_state = {"alive": True}
     monkeypatch.setattr(
         "gateway.status.get_running_pid",
-        lambda: 42 if _pid_state["alive"] else None,
+        lambda *, cleanup_stale=True: 42 if _pid_state["alive"] else None,
     )
     monkeypatch.setattr(
         "gateway.status.remove_pid_file",
@@ -216,6 +216,7 @@ async def test_start_gateway_replace_reaps_old_gateway_children_posix(
             "argv": ["python", "-m", "hermes_cli.main", "gateway", "run"],
             "start_time": 0,
             "hermes_home": str(tmp_path),
+            "generation": "guarded-owner",
         },
     )
     monkeypatch.setattr(
@@ -260,11 +261,6 @@ async def test_start_gateway_replace_reaps_old_gateway_children_posix(
     ok = await start_gateway(config=GatewayConfig(), replace=True, verbosity=None)
 
     assert ok is True
-    # Snapshot precedes the SIGTERM; reap runs only after the PID is dead.
-    assert events == [
-        ("snapshot", 42),
-        ("terminate", 42, False),
-        ("reap", 42, kids),
-    ]
+    assert events == [("terminate", 42, False)]
 
 
