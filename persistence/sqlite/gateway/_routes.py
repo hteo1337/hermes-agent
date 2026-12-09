@@ -125,7 +125,7 @@ ROUTE_SAVE_UPSERT_SQL = f"""INSERT INTO gateway_routing (scope, session_key, ent
 def route_retired_params(session_key, entry_json, now):
     """The named parameters of ``ROUTE_RETIRED_SQL`` for one routing entry saved at *now*."""
     namespace = route_namespace(session_key)
-    return {'entry': entry_json, 'ns': namespace,     'now': now, 'horizon': RETRY_HORIZON_S,
+    return {'entry': entry_json, 'ns': namespace, 'now': now, 'horizon': RETRY_HORIZON_S,
             'retired_prefix': RETIRED_PREFIX, 'fence_prefix': ROUTE_FENCE_PREFIX}
 
 

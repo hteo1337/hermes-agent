@@ -125,7 +125,7 @@ async def test_start_gateway_verbosity_imports_redacting_formatter(monkeypatch, 
         async def stop(self):
             self.session_store.close_all_db_handles()
 
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda **kwargs: None)
     monkeypatch.setattr("tools.skills_sync.sync_skills", lambda quiet=True: None)
     monkeypatch.setattr("hermes_logging.setup_logging", lambda hermes_home, mode: tmp_path)
     monkeypatch.setattr("hermes_logging._add_rotating_handler", lambda *args, **kwargs: None)
@@ -169,7 +169,7 @@ async def test_start_gateway_replace_aborts_when_force_killed_pid_still_alive(
         released_locks = True
         return 0
 
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: 42)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda **kwargs: 42)
     monkeypatch.setattr("gateway.status.remove_pid_file", _mock_remove_pid_file)
     monkeypatch.setattr(
         "gateway.status_scoped_locks.release_all_scoped_locks",
@@ -344,7 +344,7 @@ async def test_start_gateway_replace_clears_marker_on_permission_denied(
     def raise_permission(pid, force=False, **kwargs):
         raise PermissionError("simulated EPERM")
 
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: 42)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda **kwargs: 42)
     # Ownership guard (#89315): a bound same-home record for target pid 42, so the replace flow
     # actually reaches the SIGTERM (and its EPERM) instead of refusing on unprovable ownership.
     monkeypatch.setattr(
@@ -504,7 +504,7 @@ async def test_start_gateway_propagates_fatal_config_exit_code(monkeypatch, tmp_
         async def stop(self):
             self.session_store.close_all_db_handles()
 
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda **kwargs: None)
     monkeypatch.setattr("tools.skills_sync.sync_skills", lambda quiet=True: None)
     monkeypatch.setattr("hermes_logging.setup_logging", lambda hermes_home, mode: tmp_path)
     monkeypatch.setattr("hermes_logging._add_rotating_handler", lambda *args, **kwargs: None)

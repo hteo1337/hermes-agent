@@ -71,7 +71,7 @@ def guarded_restart(monkeypatch, tmp_path):
     from gateway import status
     from hermes_cli import gateway as gw, gateway_lifecycle_guards, gateway_runtime_discovery
     from hermes_cli import gateway_runtime_replace, gateway_runtime_start, gateway_windows, main_dashboard
-    from tools.environments import local
+    from terminal_backends import local
 
     calls = []
     pid = 42001

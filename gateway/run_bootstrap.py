@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
-import sys
 import concurrent.futures
 from contextvars import copy_context
+import importlib
 import logging
 import os
+import sys
 import threading
 import time
 from pathlib import Path

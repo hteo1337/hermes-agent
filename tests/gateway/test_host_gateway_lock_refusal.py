@@ -221,7 +221,7 @@ async def test_a_replace_unit_that_replaced_nothing_is_still_refused_when_it_los
             return None
 
     monkeypatch.setattr("gateway.run._host_attach_or_none", AsyncMock(return_value=None))
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda **kwargs: None)
     monkeypatch.setattr("tools.skills_sync.sync_skills", lambda quiet=True: None)
     monkeypatch.setattr("hermes_logging.setup_logging", lambda hermes_home, mode: tmp_path)
     monkeypatch.setattr("hermes_logging._add_rotating_handler", lambda *args, **kwargs: None)
