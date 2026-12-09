@@ -195,7 +195,6 @@ def test_a_stored_surrogate_payload_is_read_and_rewritten_by_every_later_step(st
 
 
 def test_a_stored_surrogate_document_path_does_not_abort_the_prune_sweep(store):
-    from persistence.sqlite.authority._admission_media import retired_candidates
     from persistence.sqlite.conversation._store.retirement import retire_prunable
     holder = _holder(store)
     store.sessions.create(NewSession(session_id='s2', source='test'))
@@ -213,4 +212,4 @@ def test_a_stored_surrogate_document_path_does_not_abort_the_prune_sweep(store):
     swept = holder._execute_write(lambda conn: retire_prunable(conn, ['s', 's2'], media_root=root))
     assert swept == ['s', 's2']
     assert holder._conn.execute('SELECT COUNT(*) FROM session_admissions').fetchone()[0] == 0
-    assert [reference['path'] for _key, reference in retired_candidates(holder, 'media')] == [path]
+    assert [reference['path'] for _key, reference in store.admissions.retired_candidates('media')] == [path]
