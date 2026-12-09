@@ -57,12 +57,15 @@ def _darwin_descendant_pids(pid: int, recursive: bool) -> Optional[list]:
 
 def children(proc, recursive: bool = False) -> list:
     """Same contract as ``psutil.Process.children``; libproc-backed on macOS, psutil elsewhere."""
-    if sys.platform != "darwin" or type(proc.pid) is not int:
+    if sys.platform != "darwin":
+        return proc.children(recursive=recursive)
+    import psutil
+    real = psutil.Process
+    if not (isinstance(real, type) and isinstance(proc, real)):  # stand-ins keep their own children()
         return proc.children(recursive=recursive)
     pids = _darwin_descendant_pids(proc.pid, recursive)
     if pids is None:
         return proc.children(recursive=recursive)
-    import psutil
     parent_started = proc.create_time()
     found = []
     for pid in pids:

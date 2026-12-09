@@ -12,6 +12,7 @@ the idle-timeout process runner and the generic ``<section>.providers.<name>`` r
 
 from __future__ import annotations
 
+from tools import process_tree
 import os
 import queue
 import re
@@ -110,7 +111,7 @@ def _signal_process_tree(psutil: Any, proc: subprocess.Popen, method: str) -> No
     """Apply ``terminate``/``kill`` to *proc* and all descendants (best effort)."""
     try:
         parent = psutil.Process(proc.pid)
-        for child in parent.children(recursive=True):
+        for child in process_tree.children(parent, recursive=True):
             try:
                 getattr(child, method)()
             except psutil.NoSuchProcess:
