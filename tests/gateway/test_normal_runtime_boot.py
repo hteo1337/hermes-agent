@@ -22,11 +22,8 @@ def control(home, verb, params=None):
         from gateway.runtime_bootstrap_windows import query_runtime_control
         raw = query_runtime_control(home, request, 2)
     else:
-        pointer = home / 'gateway.sock.path'
-        path = pointer.read_text(encoding='utf-8').strip() if pointer.exists() else str(home / 'gateway.sock')
-        with socket.socket(socket.AF_UNIX) as peer:
-            peer.settimeout(2)
-            peer.connect(path)
+        from hermes_cli.gateway_runtime_discovery import connect_private
+        with connect_private(home.resolve(), 2) as peer:
             peer.sendall(request)
             with peer.makefile('rb') as stream:
                 raw = stream.readline()
@@ -173,6 +170,7 @@ def test_normal_entrypoint_earns_authenticated_authority_readiness(tmp_path, mod
             assert process.wait(timeout=20) == 0
             assert not (home / 'gateway.pid').exists()
             assert not (home / 'gateway.sock').exists()
+            assert not list(home.glob('gateway.sock.path*'))
             print(json.dumps({k: descriptor[k] for k in ('instance_id', 'authority_epoch', 'state', 'capabilities')}))
         finally:
             if process.poll() is None:
@@ -205,4 +203,5 @@ async def test_api_bind_failure_unwinds_control_db_and_reservation(tmp_path, mon
         assert getattr(web.app.state, 'gateway_runner', None) is None
         assert not (home / 'gateway.pid').exists()
         assert not (home / 'gateway.sock').exists()
+        assert not list(home.glob('gateway.sock.path*'))
         assert not process_ownership.owns(home)
