@@ -21,7 +21,7 @@ from persistence.sqlite.conversation._store.terminal import WORKER_PREFIX
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages
-from tools.tool_result_storage import _build_persisted_message
+from tools.results import _build_persisted_message
 
 POLICY_PREFIX = 'gateway.local_policy.v1:'
 DAY = 86400

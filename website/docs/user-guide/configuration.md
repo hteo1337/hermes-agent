@@ -250,7 +250,11 @@ updates:
   backup_keep: 5                 # Keep this many full pre-update backup zips
   non_interactive_local_changes: stash  # stash | discard
   auto_switch_parked_branch: true       # auto-switch a clean, fully merged parked branch back to main
+  managed_externally: ""          # Deployment command shown when Hermes refuses to apply an update
+  pinned_branch: ""              # Default branch for updates without an explicit branch or channel
 ```
+
+Set `managed_externally` to your operator deployment command when an external process owns updates. The CLI, dashboard, and Desktop then refuse to apply an in-place update and show the command to use. Set `pinned_branch` to a branch on the install's remote to make a bare `hermes update` target that branch. Explicit `--branch` and `--channel` selections take precedence.
 
 `pre_update_backup` is the single pre-update safety knob: `quick` (default) snapshots critical state files (pairing data, cron jobs, config, auth; files over 1 GiB are skipped) into `state-snapshots/`; `full` additionally zips all of `HERMES_HOME` into `backups/` and can add minutes on large homes; `off` disables both. Legacy booleans are honored (`true` → `full`, `false` → `off`).
 

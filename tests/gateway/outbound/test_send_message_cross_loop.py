@@ -61,7 +61,7 @@ class TestSendViaAdapterCrossLoopDispatch:
             )
 
             assert result == {
-                "success": True, "platform": "wecom",
+                "success": True, "platform": platform.value,
                 "chat_id": "wr_group_123", "message_id": "cross-ok",
             }
             # Verify send() ran on the gateway loop, not our current loop
@@ -102,7 +102,7 @@ class TestSendViaAdapterCrossLoopDispatch:
         )
 
         assert result == {
-            "success": True, "platform": "wecom",
+            "success": True, "platform": platform.value,
             "chat_id": "wr_group_456", "message_id": "direct-ok",
         }
         assert called_directly["loop"] == id(current_loop)
