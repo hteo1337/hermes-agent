@@ -572,7 +572,9 @@ def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> s
         "    sys.exit(0)\n"
         f"from {module} import {func}\n"
         "sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n"
-        f"sys.exit({func}())\n"
+        # A Windows command line can otherwise put the closing quote after
+        # whitespace, separate from the inline source's final token.
+        f"sys.exit({func}())"
     )
 
 

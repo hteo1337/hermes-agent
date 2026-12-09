@@ -30,6 +30,7 @@ def test_main_terminates_via_os_exit_not_systemexit(monkeypatch):
     stderr = SimpleNamespace(flush=Mock())
 
     monkeypatch.setattr(gateway_run, "start_gateway", fake_start_gateway)
+    monkeypatch.setattr(gateway_run, "_configure_owner_startup_deadline", lambda: None)
     monkeypatch.setattr(gateway_run.os, "_exit", _raise_exit)
     monkeypatch.setattr(gateway_run.sys, "argv", ["gateway.run"])
     monkeypatch.setattr(gateway_run.sys, "stdout", stdout)
@@ -54,6 +55,7 @@ def test_main_routes_systemexit_through_os_exit(monkeypatch):
     stderr = SimpleNamespace(flush=Mock())
 
     monkeypatch.setattr(gateway_run, "start_gateway", fake_start_gateway)
+    monkeypatch.setattr(gateway_run, "_configure_owner_startup_deadline", lambda: None)
     monkeypatch.setattr(gateway_run.os, "_exit", _raise_exit)
     monkeypatch.setattr(gateway_run.sys, "argv", ["gateway.run"])
     monkeypatch.setattr(gateway_run.sys, "stdout", stdout)
@@ -68,11 +70,9 @@ def test_main_routes_systemexit_through_os_exit(monkeypatch):
     stderr.flush.assert_called_once_with()
 
 
-def test_exit_backstop_releases_pid_file_and_runtime_lock(monkeypatch):
-    """os._exit bypasses atexit, and the early SystemExit exit paths never run
-    _stop_impl — so the force-exit backstop itself must release the PID file and
-    runtime lock, or those early paths (#51228 fatal-config) would leak them.
-    Both releases are idempotent, so this is safe on every exit path."""
+def test_exit_backstop_preserves_claim_cleanup_ownership(monkeypatch):
+    """Bootstrap owns generation-specific cleanup. The process exit must keep any retained
+    lock descriptors until the OS closes them, so a successor cannot start during the log drain."""
     from gateway import status as gateway_status
 
     remove_pid = Mock()
@@ -87,5 +87,5 @@ def test_exit_backstop_releases_pid_file_and_runtime_lock(monkeypatch):
         gateway_run._exit_after_graceful_shutdown(78)
 
     assert exc_info.value.code == 78
-    remove_pid.assert_called_once_with()
-    release_lock.assert_called_once_with()
+    remove_pid.assert_not_called()
+    release_lock.assert_not_called()
