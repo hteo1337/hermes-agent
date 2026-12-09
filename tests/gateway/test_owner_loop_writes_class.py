@@ -128,12 +128,17 @@ async def _initialize(authority, owner, tmp_path, db):
 
 async def _initialize_adoption(authority, owner, tmp_path, db):
     """Boot and hot-profile activation (``serve_profile_runtime`` -> ``_build_profile_authority``)
-    recover through ``initialize_session_authority`` while the loop serves the other profiles."""
+    adopt pending receipts through ``initialize_session_authority`` while the loop serves other profiles."""
     from tests.gateway.test_local_receipt_untracked_compression import _compact_like_0_22_2
     ref = _local(authority, owner, tmp_path)
+    db.admissions.admit(epoch=authority.epoch, principal_id=owner.actor.subject,
+                        session_id=ref.session_id, request_id='queued', payload={'text': 'queued'})
+    idle = _local(authority, owner, tmp_path, request_id='idle')
     _compact_like_0_22_2(db, ref.session_id, 'classic-child')
+    _compact_like_0_22_2(db, idle.session_id, 'idle-child')
     await _initialize(authority, owner, tmp_path, db)
     assert db.bindings.receipt(ref.session_id).entry['session_id'] == 'classic-child'
+    assert db.bindings.receipt(idle.session_id).entry['session_id'] == idle.session_id
 
 
 async def _first_read_adoption(authority, owner, tmp_path, db):
