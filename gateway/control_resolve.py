@@ -77,8 +77,8 @@ def _verdict(payload: dict, requested: Optional[Path], own: Path):
     if requested is None:
         return None, runtime.GatewayDiscovery("inaccessible", reason_code="profile_mismatch")
     if requested == own:
-        return "self", runtime._endpoint(payload, requested)
-    verdict = runtime._endpoint(payload, requested, control_home=own)
+        return "self", runtime._endpoint(payload, requested, observe_older_owner=False)
+    verdict = runtime._endpoint(payload, requested, control_home=own, observe_older_owner=False)
     if verdict.state == "inaccessible" and verdict.reason_code == "profile_mismatch":
         verdict = runtime._parked_by_multiplexer(payload, requested) or runtime._missing_owner_verdict(requested)
     return "host", verdict
@@ -122,6 +122,8 @@ def resolve_profile(home: str, *, identify: Callable[[], dict[str, Any]], own_ho
         endpoint = {**asdict(verdict.endpoint), "capabilities": sorted(verdict.endpoint.capabilities),
                     "ws_url": gateway_ws_target(verdict.endpoint, "")[0],
                     "ws_protocol": GATEWAY_WS_PROTOCOL, "ticket_protocol_prefix": GATEWAY_WS_TICKET_PREFIX}
+        # Owner fingerprints belong to the ensure/restart client. The public lookup keeps its v1 shape.
+        del endpoint["pid"], endpoint["start_time"]
     return {"resolve_protocol": RESOLVE_PROTOCOL, "state": verdict.state, "reason_code": verdict.reason_code,
             "detail": verdict.detail, "attachable": ok, "update_fenced": runtime._update_fenced(fence_homes),
             "control": control, "message": None if ok else failure_message(verdict), "endpoint": endpoint,

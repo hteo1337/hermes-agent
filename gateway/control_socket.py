@@ -313,7 +313,7 @@ class GatewayControlServer:
                 self._server.close()
                 await self._server.wait_closed()
                 self._server = None
-                self.cleanup_files()
+            self.cleanup_files()
             logger.warning("Control socket cannot be used in %s (%s); listening in a private temp directory",
                            self._home, exc.strerror or exc)
             pointer_file = Path(self._home) / _POINTER_FILENAME
@@ -336,6 +336,13 @@ class GatewayControlServer:
                 logger.warning("Fallback control directory %s is not private; using a fresh one", bind_path.parent)
                 bind_path = _squat_proof_fallback(bind_path)
                 self._fallback_root = bind_path.parent.parent
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                node = bind_path.lstat()
+                if (stat.S_ISSOCK(node.st_mode) and node.st_uid == os.getuid()  # windows-footgun: ok — POSIX
+                        and node.st_mode & 0o077):
+                    # A shared mount can retain the unusable direct inode from the previous boot.
+                    raise OSError(errno.EOPNOTSUPP, "filesystem cannot keep control socket private", str(bind_path))
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             old_umask = os.umask(0o177)

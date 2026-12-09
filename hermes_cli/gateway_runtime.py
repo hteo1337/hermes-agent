@@ -108,7 +108,8 @@ def _overlay_owner_home(home: Path, *, within: Callable[[Path], bool] | None = N
     return target.parent
 
 
-def _endpoint(payload: dict, home: Path, control_home: Path | None = None) -> GatewayDiscovery:
+def _endpoint(payload: dict, home: Path, control_home: Path | None = None, *,
+              observe_older_owner: bool = True) -> GatewayDiscovery:
     protocol = payload.get("runtime_protocol")
     owner_home = payload.get("hermes_home")
     starting_owner = (payload.get("state") == "starting" and isinstance(owner_home, str)
@@ -116,6 +117,8 @@ def _endpoint(payload: dict, home: Path, control_home: Path | None = None) -> Ga
     if starting_owner and control_home is None:
         return GatewayDiscovery("starting")
     if (type(protocol) is not int or protocol != 1) and not starting_owner:
+        if not observe_older_owner:
+            return GatewayDiscovery("incompatible", reason_code="runtime_protocol")
         from hermes_cli.gateway_runtime_replace import OLDER_OWNER_DETAIL, REFUSAL_DETAIL, observed_older_owner
         owner = observed_older_owner(control_home or home, payload)
         if isinstance(owner, str):
