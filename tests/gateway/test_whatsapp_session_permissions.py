@@ -57,7 +57,6 @@ def _connectable_adapter(host, tmp_path, monkeypatch):
 
     monkeypatch.setattr(wa, "find_node_executable", lambda name: sys.executable)
     monkeypatch.setattr(wa.asyncio, "to_thread", AsyncMock(return_value=True))  # preflight + reaps
-    monkeypatch.setattr(wa, "_write_bridge_pidfile", lambda *args: None)
     adapter = wa.WhatsAppAdapter.__new__(wa.WhatsAppAdapter)
     adapter.platform, adapter.config = Platform.WHATSAPP, MagicMock(extra={})
     adapter._bridge_script, adapter._bridge_port = str(host), 19899
