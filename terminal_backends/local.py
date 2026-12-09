@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from hermes_constants import get_process_hermes_home
+from tools import process_tree
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
@@ -1119,14 +1120,14 @@ def _kill_process_group_posix(proc) -> None:
         descendants = []
         try:
             import psutil
-            descendants = psutil.Process(proc.pid).children(recursive=True)
+            descendants = process_tree.children(psutil.Process(proc.pid), recursive=True)
         except Exception:
             pass
         _sweep_escaped_descendants(descendants, pgid)
         return
     try:  # psutil children snapshot; empty on any failure (must never break the kill)
         import psutil
-        descendants = psutil.Process(proc.pid).children(recursive=True)
+        descendants = process_tree.children(psutil.Process(proc.pid), recursive=True)
     except Exception:
         descendants = []
     if pgid == os.getpgrp():

@@ -16,6 +16,7 @@ as :class:`BoundedResult`); a timeout here is OUR deadline, not the provider's (
 
 from __future__ import annotations
 
+from tools import process_tree
 import asyncio
 import contextvars
 from contextlib import contextmanager
@@ -407,7 +408,7 @@ def _process_tree_snapshot(pid: int, *, hard_kill: bool):
         try:
             import psutil
             root = psutil.Process(pid)
-            descendants = root.children(recursive=True)
+            descendants = process_tree.children(root, recursive=True)
             if hard_kill:
                 pending = [root]
                 seen = {os.getpid()}
@@ -435,7 +436,7 @@ def _process_tree_snapshot(pid: int, *, hard_kill: bool):
                             continue
                     # Rescan after stopping the discovered generation. A child
                     # may have forked while that generation was being stopped.
-                    for process in root.children(recursive=True):
+                    for process in process_tree.children(root, recursive=True):
                         known.setdefault(process.pid, process)
                     descendants = list(known.values())
                     pending = [process for process in descendants if process.pid not in seen]

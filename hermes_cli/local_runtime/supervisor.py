@@ -9,6 +9,7 @@ token, generous budget, reasoning_content scanned); always dial 127.0.0.1 — re
 
 from __future__ import annotations
 
+from tools import process_tree
 from contextlib import suppress
 from functools import lru_cache
 import json
@@ -379,12 +380,12 @@ class LlamaServerSupervisor:
             timeouts += (psutil.TimeoutExpired,)
             if verified_root:
                 # Recovery retains the birth identity; never rebuild it from a PID.
-                children = proc.children(recursive=True)
+                children = process_tree.children(proc, recursive=True)
                 if not proc.is_running():
                     raise psutil.NoSuchProcess(proc.pid)
             else:
                 with suppress(psutil.Error):
-                    children = psutil.Process(proc.pid).children(recursive=True)
+                    children = process_tree.children(psutil.Process(proc.pid), recursive=True)
         try:
             for child in children:
                 _quiet(child.terminate)

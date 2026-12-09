@@ -1,6 +1,7 @@
 """WhatsApp platform adapter (Baileys bridge): a Node.js bridge process runs the WhatsApp Web
 client; messages are polled over a local HTTP API and responses are posted back through it."""
 
+from tools import process_tree
 import asyncio
 import logging
 import mimetypes
@@ -366,7 +367,7 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
     import psutil
     with suppress(psutil.NoSuchProcess):
         parent = psutil.Process(proc.pid)
-        for child in parent.children(recursive=True):
+        for child in process_tree.children(parent, recursive=True):
             with suppress(psutil.NoSuchProcess):
                 getattr(child, action)()
         getattr(parent, action)()

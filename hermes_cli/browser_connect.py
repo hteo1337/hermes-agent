@@ -7,6 +7,7 @@ loopback CDP port (dual-stack: IPv4 first, then IPv6).
 
 from __future__ import annotations
 
+from tools import process_tree
 import contextlib
 import json
 import logging
@@ -621,7 +622,7 @@ def close_browser_holding_profile(src: str, timeout: float = 15.0) -> tuple[bool
     targets = list(procs)
     for p in procs:
         with contextlib.suppress(*gone_errs):
-            targets.extend(p.children(recursive=True))
+            targets.extend(process_tree.children(p, recursive=True))
     for p in targets:
         with contextlib.suppress(*gone_errs):
             p.terminate()

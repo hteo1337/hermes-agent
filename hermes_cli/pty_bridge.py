@@ -8,6 +8,7 @@ Windows would need a separate ConPTY/``pywinpty`` implementation).
 
 from __future__ import annotations
 
+from tools import process_tree
 import asyncio
 import errno
 import fcntl  # windows-footgun: ok — POSIX-only module by design (see docstring)
@@ -354,7 +355,7 @@ class PtyBridge:
                 try:
                     import psutil  # type: ignore
 
-                    non_leader_descendants = psutil.Process(self._proc.pid).children(recursive=True)
+                    non_leader_descendants = process_tree.children(psutil.Process(self._proc.pid), recursive=True)
                 except Exception:
                     non_leader_descendants = []
             pgid = None

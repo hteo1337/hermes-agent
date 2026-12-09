@@ -48,35 +48,7 @@ def _leader_start_time(pid: int) -> Optional[int]:
         return None
 
 
-_LIBPROC = None
-
-
-def _darwin_child_pids(pid: int) -> Optional[set]:
-    """Direct children from libproc ``proc_listchildpids``; None when unavailable or failing.
-    psutil's ``children()`` sysctls every host process under the GIL (seconds on a busy Mac)."""
-    global _LIBPROC
-    try:
-        import ctypes
-        if _LIBPROC is None:
-            lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-            lib.proc_listchildpids.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
-            lib.proc_listchildpids.restype = ctypes.c_int
-            _LIBPROC = lib
-        estimate = _LIBPROC.proc_listchildpids(pid, None, 0)
-        if estimate < 0:
-            return None
-        capacity = estimate + 64
-        for _ in range(4):
-            buf = (ctypes.c_int * capacity)()
-            count = _LIBPROC.proc_listchildpids(pid, buf, ctypes.sizeof(buf))
-            if count < 0:
-                return None
-            if count < capacity:  # a full buffer may have truncated the list
-                return {p for p in buf[:count] if p > 0}
-            capacity *= 2
-    except (OSError, AttributeError, ValueError):
-        pass
-    return None
+from tools.process_tree import darwin_child_pids as _darwin_child_pids
 
 
 def _snapshot_child_pids() -> set:
