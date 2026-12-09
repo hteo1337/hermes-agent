@@ -202,6 +202,45 @@ test.skipIf(process.platform === 'win32')('a served secondary mints its ticket t
   }
 })
 
+test.skipIf(process.platform === 'win32')('a generation gateway is reached through its gateway.sock.path.<generation> pointer', async () => {
+  const fs = await import('node:fs/promises')
+  const path = await import('node:path')
+  const net = await import('node:net')
+  const crypto = await import('node:crypto')
+  const { configurePythonGatewayTicketClient, mintLocalGatewayTicket } = await import('./local-gateway')
+  const home = await shortSocketTmpDir('desktop-gen-')
+  const runtime = await shortSocketTmpDir('hgw-')
+  const generation = 'a'.repeat(32)
+  const hash = crypto.createHash('sha256').update(home).digest('hex').slice(0, 16)
+  const socketDir = path.join(runtime, `hermes-gw-${hash}`)
+  const socketPath = path.join(socketDir, 'control.sock')
+  await fs.chmod(home, 0o700)
+  await fs.mkdir(socketDir, { mode: 0o700 })
+  await fs.writeFile(path.join(home, 'gateway.pid'), JSON.stringify({ pid: 1, kind: 'hermes-gateway', generation }), { mode: 0o600 })
+  await fs.writeFile(path.join(home, `gateway.sock.path.${generation}`), socketPath, { mode: 0o600 })
+
+  const server = net.createServer(socket => socket.once('data', () => {
+    socket.end(JSON.stringify({ protocol: 1, id: 1, ok: true, result: { profile_id: home, instance_id: 'gen', runtime_protocol: 1, ticket: 'generation-grant' } }) + '\n')
+  }))
+
+  await new Promise<void>(resolve => server.listen(socketPath, resolve))
+  await fs.chmod(socketPath, 0o600)
+  const endpoint = { profile_id: home, instance_id: 'gen', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' }
+
+  try {
+    expect(await mintLocalGatewayTicket(endpoint, 'native-http')).toBe('generation-grant')
+    configurePythonGatewayTicketClient(async () => 'peer-checked-grant')
+    expect(await mintLocalGatewayTicket(endpoint, 'native-http')).toBe('peer-checked-grant')
+    await fs.writeFile(path.join(home, 'gateway.pid'), JSON.stringify({ pid: 1, generation: '../escape' }), { mode: 0o600 })
+    await expect(mintLocalGatewayTicket(endpoint, 'native-http')).rejects.toThrow('Invalid gateway control pointer')
+  } finally {
+    configurePythonGatewayTicketClient(undefined as never)
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    await fs.rm(home, { recursive: true, force: true })
+    await fs.rm(runtime, { recursive: true, force: true })
+  }
+})
+
 test('ensure consumes structured readiness without acquiring a child owner', async () => {
   const endpoint = { profile_id: '/private/profile', instance_id: 'owner', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' }
   const connection = await ensureLocalGateway(async () => ({ code: 0, stdout: JSON.stringify({ state: 'ready', endpoint }) }))
