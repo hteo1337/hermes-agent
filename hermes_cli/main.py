@@ -8,20 +8,7 @@ Usage:
     hermes <cmd> --help        # Per-command help
 """
 
-import sys
-
-from hermes_startup_deadline import (
-    arm as _arm_startup_deadline,
-    gateway_entry as _gateway_entry,
-    retire as _retire_startup_deadline,
-    startup_active as _startup_deadline_active,
-)
-
-_gateway_owner_candidate = _gateway_entry(sys.argv[1:])
-if _gateway_owner_candidate:
-    _arm_startup_deadline()
-
-# hermes_bootstrap must precede application imports — it sets up UTF-8 stdio on
+# hermes_bootstrap must be the very first import — it sets up UTF-8 stdio on
 # Windows (no-op on POSIX). Guarded: after a ``git pull`` / interrupted
 # ``hermes update`` the editable install's ``.pth`` may not list it yet; crashing
 # here would block ``hermes update``.
@@ -57,6 +44,20 @@ import sys
 _bootstrap_root = os.path.realpath(os.path.join(os.path.dirname(__file__), os.pardir))
 if _bootstrap_root not in sys.path:
     sys.path.insert(0, _bootstrap_root)
+
+from hermes_startup_deadline import (
+    arm as _arm_startup_deadline,
+    gateway_entry as _gateway_entry,
+    retire as _retire_startup_deadline,
+    startup_active as _startup_deadline_active,
+)
+
+# Installed launchers arm before dispatch. Direct entry points arm as soon as
+# interrupted-update recovery has made the checkout safe to import.
+_gateway_owner_candidate = _gateway_entry(sys.argv[1:])
+if _gateway_owner_candidate:
+    _arm_startup_deadline()
+
 from hermes_cli import _startup_fast
 
 # A literal ``~``/``$VAR`` in HERMES_HOME (fish, or any quoted value) must become absolute
