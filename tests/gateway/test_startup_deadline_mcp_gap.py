@@ -16,13 +16,12 @@ pytestmark = pytest.mark.platforms("macos", "linux")
 _OWNER = """
 import asyncio
 from contextlib import asynccontextmanager
-import os
 from pathlib import Path
+import signal
 import sys
 
 from gateway import run_bootstrap as boot
 from gateway.runtime_ownership import process_ownership
-from hermes_startup_deadline import arm, replace
 from mcp import StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -31,6 +30,7 @@ guarded = hasattr(boot, '_claim_reserved_startup')
 if guarded:
     from gateway import startup_guardian, startup_guardian_receipts
     from hermes_cli.process_identity import begin_gateway_startup, fence_gateway_owner_descriptors
+    from hermes_startup_deadline import arm, replace
     from tools.mcp.transport import _open_owned_stdio, _explicit_stdio_client
     scope = lambda: ('fixture-boot', None)
     startup_guardian._boot_scope = startup_guardian_receipts._boot_scope = scope
@@ -54,8 +54,11 @@ async def startup_transport(params):
             yield
 
 async def run():
-    arm()
-    replace(3)
+    if guarded:
+        arm()
+        replace(3)
+    else:
+        signal.setitimer(signal.ITIMER_REAL, 3)
     params = StdioServerParameters(command=sys.executable, args=['-c', sys.argv[2], str(home)])
     async with startup_transport(params):
         await asyncio.sleep(10)
