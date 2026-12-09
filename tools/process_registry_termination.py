@@ -9,6 +9,7 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, List, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from tools import process_tree
 
 if TYPE_CHECKING:
     from tools.process_registry import ProcessSession
@@ -72,7 +73,7 @@ class ProcessTerminationMixin:
         # Snapshot before signalling: once the parent exits, psutil can no longer
         # reliably find children that it failed to reap.
         try:
-            descendants = parent.children(recursive=True)
+            descendants = process_tree.children(parent, recursive=True)
         except gone:
             descendants = []
 
@@ -122,7 +123,7 @@ class ProcessTerminationMixin:
         with suppress(gone):
             if cls._proc_alive(parent):
                 known = {proc.pid for proc in targets}
-                targets.extend(p for p in parent.children(recursive=True) if p.pid not in known)
+                targets.extend(p for p in process_tree.children(parent, recursive=True) if p.pid not in known)
         for proc in targets:
             with suppress(gone):
                 if cls._proc_alive(proc):
@@ -134,7 +135,7 @@ class ProcessTerminationMixin:
         """PIDs of living non-zombie descendants of host PID ``pid`` (best-effort)."""
         try:
             import psutil
-            children = psutil.Process(pid).children(recursive=True)
+            children = process_tree.children(psutil.Process(pid), recursive=True)
         except Exception:
             logger.debug("Could not list descendants of pid %s", pid, exc_info=True)
             return []

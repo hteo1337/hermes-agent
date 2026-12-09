@@ -1803,7 +1803,8 @@ def _snapshot_gateway_children(pid: int) -> list:
         return []
     try:
         import psutil  # type: ignore
-        return psutil.Process(int(pid)).children(recursive=True)
+        from tools import process_tree
+        return process_tree.children(psutil.Process(int(pid)), recursive=True)
     except Exception:
         logger.debug("Could not snapshot children of gateway PID %d", pid, exc_info=True)
         return []

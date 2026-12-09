@@ -7,6 +7,7 @@ projection, approvals and transcript handling live in sibling modules.
 
 from __future__ import annotations
 
+from tools import process_tree
 import contextlib
 import json
 import os
@@ -54,7 +55,7 @@ def _snapshot_descendants(pid: int) -> list[Any]:
     """psutil handles for ``pid``'s current descendants ([] when psutil is unavailable)."""
     try:
         import psutil
-        return psutil.Process(int(pid)).children(recursive=True)
+        return process_tree.children(psutil.Process(int(pid)), recursive=True)
     except Exception:
         return []
 
