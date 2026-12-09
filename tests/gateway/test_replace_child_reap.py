@@ -20,7 +20,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway import status
-from gateway.config import GatewayConfig
 
 
 class _FakeChild:
@@ -177,35 +176,7 @@ async def test_start_gateway_replace_leaves_guarded_children_to_the_guardian(
     events = []
     kids = [_FakeChild(401, ppid=1)]
 
-    class _CleanExitRunner:
-        def __init__(self, config):
-            from gateway.session import SessionStore
-            from hermes_constants import get_hermes_home
-            self.session_store = SessionStore(get_hermes_home() / 'sessions', config)
-            self._session_db = self.persistence = self.session_store._scoped_persistence()
-            self._draining = False
-            self.config = config
-            self.should_exit_cleanly = True
-            self.exit_reason = None
-            self.exit_code = None
-            self.adapters = {}
-
-        async def start(self):
-            assert self._platform_lock_takeover_on_start is True
-            return True
-
-        async def stop(self):
-            self.session_store.close_all_db_handles()
-
     _pid_state = {"alive": True}
-    monkeypatch.setattr(
-        "gateway.status.get_running_pid",
-        lambda *, cleanup_stale=True: 42 if _pid_state["alive"] else None,
-    )
-    monkeypatch.setattr(
-        "gateway.status.remove_pid_file",
-        lambda: _pid_state.update(alive=False),
-    )
     # Ownership guard (#89315): legitimate same-home replace fixture —
     # bound record for target pid 42 in this home.
     monkeypatch.setattr(
@@ -245,20 +216,9 @@ async def test_start_gateway_replace_leaves_guarded_children_to_the_guardian(
     monkeypatch.setattr(
         "gateway.status._pid_exists", lambda pid: _pid_state["alive"]
     )
-    monkeypatch.setattr("gateway.run.os.getpid", lambda: 100)
-    monkeypatch.setattr("time.sleep", lambda _: None)
-    monkeypatch.setattr("tools.skills_sync.sync_skills", lambda quiet=True: None)
-    monkeypatch.setattr(
-        "hermes_logging.setup_logging", lambda hermes_home, mode: tmp_path
-    )
-    monkeypatch.setattr(
-        "hermes_logging._add_rotating_handler", lambda *args, **kwargs: None
-    )
-    monkeypatch.setattr("gateway.run.GatewayRunner", _CleanExitRunner)
+    from gateway.run_bootstrap import _start_gateway_replace_existing_instance
 
-    from gateway.run import start_gateway
-
-    ok = await start_gateway(config=GatewayConfig(), replace=True, verbosity=None)
+    ok = await _start_gateway_replace_existing_instance(42, replace=True)
 
     assert ok is True
     assert events == [("terminate", 42, False)]

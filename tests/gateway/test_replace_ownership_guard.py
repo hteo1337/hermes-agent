@@ -402,6 +402,10 @@ class TestSignalBoundary:
                 )
             )
             stack.enter_context(patch("gateway.run.time.sleep"))
+            # The next startup phase is outside this signal-boundary check.
+            stack.enter_context(
+                patch("gateway.run_bootstrap._start_gateway_reserve_profiles", return_value=False)
+            )
 
         _result, calls = self._run_replace(configure)
 
