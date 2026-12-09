@@ -100,7 +100,7 @@ class TestStdioPidTracking:
 
         import psutil
 
-        from tools.mcp_tool_lifecycle import _snapshot_child_pids
+        from tools.mcp.lifecycle import _snapshot_child_pids
 
         def _scan(*_a, **_k):
             raise AssertionError("process-table scan")
