@@ -97,6 +97,8 @@ def test_live_buzz_single_image_uses_caption_without_duplicate_text(tmp_path) ->
 
     assert result == {
         "success": True,
+        "platform": "buzz",
+        "chat_id": "31b543d5-80d4-4df5-8a5c-cefca1a58fdd",
         "message_id": "evt-image",
         "media_delivered": True,
     }
@@ -172,6 +174,8 @@ def test_live_buzz_media_only_send_reaches_adapter(tmp_path) -> None:
 
     assert result == {
         "success": True,
+        "platform": "buzz",
+        "chat_id": "31b543d5-80d4-4df5-8a5c-cefca1a58fdd",
         "message_id": "evt-document",
         "media_delivered": True,
     }
