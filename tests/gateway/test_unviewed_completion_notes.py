@@ -244,7 +244,7 @@ async def test_executed_turn_stays_a_turn_after_lost_ack_detach_and_restart(tmp_
     authority.sessions[ref.session_id].subscribers.clear()  # the viewer leaves
     runner, authority = await _restart(tmp_path, monkeypatch, authority)
     try:
-        assert not authority.sessions[ref.session_id].subscribers
+        assert ref.session_id not in authority.sessions  # the completed admission leaves an idle receipt
         seen = _turns(runner, authority, target, name)
         assert await offer(runner) is True, 'the retry resolves to the executed admission'
         await authority._drain(ref)
