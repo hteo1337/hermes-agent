@@ -21,6 +21,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 with redirect_stdout(sys.stderr):
+    # Every entry point imports it first: a source install's dependencies reach sys.path only here.
+    import hermes_bootstrap
     from hermes_cli.gateway_client import _session_ticket
     from hermes_cli.gateway_runtime_discovery import DiscoveryError, _private_node
 while True:
