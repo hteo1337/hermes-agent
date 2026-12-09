@@ -4,6 +4,7 @@ server shutdown and draining of the background MCP loop."""
 import logging
 import asyncio
 import os
+import sys
 import time
 from typing import Dict, Optional
 from hermes_cli.process_identity import gateway_guarded_owner, is_owner_death_supervisor, release_process_groups
@@ -47,9 +48,42 @@ def _leader_start_time(pid: int) -> Optional[int]:
         return None
 
 
+_LIBPROC = None
+
+
+def _darwin_child_pids(pid: int) -> Optional[set]:
+    """Direct children from libproc ``proc_listchildpids``; None when unavailable or failing.
+    psutil's ``children()`` sysctls every host process under the GIL (seconds on a busy Mac)."""
+    global _LIBPROC
+    try:
+        import ctypes
+        if _LIBPROC is None:
+            lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+            lib.proc_listchildpids.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+            lib.proc_listchildpids.restype = ctypes.c_int
+            _LIBPROC = lib
+        estimate = _LIBPROC.proc_listchildpids(pid, None, 0)
+        if estimate < 0:
+            return None
+        capacity = estimate + 64
+        for _ in range(4):
+            buf = (ctypes.c_int * capacity)()
+            count = _LIBPROC.proc_listchildpids(pid, buf, ctypes.sizeof(buf))
+            if count < 0:
+                return None
+            if count < capacity:  # a full buffer may have truncated the list
+                return {p for p in buf[:count] if p > 0}
+            capacity *= 2
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
+
+
 def _snapshot_child_pids() -> set:
-    """Current direct-child PIDs: /proc on Linux, else psutil, else empty set."""
+    """Current direct-child PIDs: /proc on Linux, libproc on macOS, else psutil, else empty set."""
     my_pid = os.getpid()
+    if sys.platform == "darwin" and (children := _darwin_child_pids(my_pid)) is not None:
+        return children
     # /proc/<pid>/task/<tid>/children is per-THREAD, and stdio_client() spawns from the MCP
     # loop thread, so union every task's children — reading only the main thread's file
     # returns an empty set on every Linux install.
