@@ -2852,6 +2852,8 @@ class TestInboundMediaAuthorizationGate:
 
         assert result == {
             "success": True,
+            "platform": "buzz",
+            "chat_id": CHANNEL,
             "message_id": "evt-second",
             "media_delivered": True,
         }
