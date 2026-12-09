@@ -418,7 +418,7 @@ def exclusive_maintenance(homes, *, purpose: str | None = None):
     owner = state[1] if state is not None and not outermost else ProfileOwnership()
     previous = set(owner.homes)
     try:
-        owner.reserve(homes, purpose=purpose)
+        owner.reserve(homes, purpose=purpose or 'maintenance')
         if outermost:
             _maintenance.state = (os.getpid(), owner)
         yield

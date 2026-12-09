@@ -61,7 +61,7 @@ def _check_former_owner(record: dict, home: Path) -> None:
 
 
 def snapshot_claim(homes) -> dict[Path, os.stat_result]:
-    """Capture stale PID inodes without changing any prior publication."""
+    """Capture stale PID inodes while holding the profile reservations."""
     from hermes_cli.gateway_runtime_discovery import query_identify
 
     stale = {}
@@ -69,10 +69,16 @@ def snapshot_claim(homes) -> dict[Path, os.stat_result]:
         for name in ('gateway.lock', LOCK_RECORD_FILENAME, 'gateway.pid'):
             path = home / name
             record, info = _read_record(path)
-            if record is not None:
-                _check_former_owner(record, home)
-                if name == 'gateway.pid':
-                    stale[path] = info
+            if record is None:
+                continue
+            # The acquired flock proves a purpose-marked maintenance reservation ended,
+            # even if the maintenance process is still alive. Runtime evidence is separate.
+            purpose = record.get('purpose')
+            if name != 'gateway.pid' and isinstance(purpose, str) and purpose and 'generation' not in record:
+                continue
+            _check_former_owner(record, home)
+            if name == 'gateway.pid':
+                stale[path] = info
         try:
             query_identify(home, timeout=0.25)
         except (FileNotFoundError, ConnectionRefusedError):
