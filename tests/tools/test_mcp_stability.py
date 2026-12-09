@@ -3,6 +3,7 @@
 import asyncio
 import os
 import signal
+import sys
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -90,6 +91,27 @@ class TestStdioPidTracking:
             release.set()
             procs[0].kill()
             procs[0].wait(5)
+
+
+    @pytest.mark.skipif(sys.platform != "darwin", reason="libproc fast path is macOS-only")
+    def test_darwin_snapshot_does_not_scan_the_process_table(self, monkeypatch):
+        """psutil's children() sysctls every host process under the GIL, stalling the gateway."""
+        import subprocess
+
+        import psutil
+
+        from tools.mcp_tool_lifecycle import _snapshot_child_pids
+
+        def _scan(*_a, **_k):
+            raise AssertionError("process-table scan")
+
+        monkeypatch.setattr(psutil.Process, "children", _scan)
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            assert proc.pid in _snapshot_child_pids()
+        finally:
+            proc.kill()
+            proc.wait(5)
 
 
     def test_kill_orphaned_handles_dead_pids(self):
