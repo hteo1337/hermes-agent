@@ -6,3 +6,5 @@
 - The interrupted-pull file reran on both trees with 37 passed, 1 pre-existing failure and 2 skipped each. The repaired case passed on both trees.
 - The final comparison has 142 failures or errors reproduced on v0.23.6, including updater Git fixtures, session-client environment tests, the launchd mock and SQLite maintenance tests. Two startup guardian cases absent on v0.23.6 still hit macOS process-group permission errors.
 - The empty `~/.paseo/worktrees/.th1-3459-verification/regression-delta-final.txt` records the final delta. Per-case outcomes and runner logs are under `final-pair/` in that directory. Delivery is local only.
+- Also ported today's base/v0.23.4 commits: TH1-3436 #17 was already in (empty pick), #18 and TH1-3460 #19 applied; the #19 test import moved to `tools.mcp.lifecycle` (18 passed). Head `base/v0.23.6` published to hteo1337/hermes-agent.
+- 3 Desktop ticket-bridge vitest cases fail before and after #18 on this branch: the fixture sets `HERMES_HOME=/must-not-win`, so `committed_venv` finds no venv, and v0.23.6's ticket path imports `ruamel`. A direct run with the real home minted the ticket. Fixture follow-up, no production impact.
