@@ -230,6 +230,7 @@ async def test_start_gateway_replace_writes_takeover_marker_before_sigterm(
     # Record the ORDER of marker-write + terminate_pid calls
     events: list[str] = []
     marker_paths_seen: list = []
+    pid_state = {"alive": True}
 
     def record_write_marker(target_pid: int) -> bool:
         events.append(f"write_marker(target_pid={target_pid})")
@@ -249,6 +250,7 @@ async def test_start_gateway_replace_writes_takeover_marker_before_sigterm(
 
     def record_terminate(pid, force=False, **kwargs):
         events.append(f"terminate_pid(pid={pid}, force={force})")
+        pid_state["alive"] = False
 
     class _CleanExitRunner:
         def __init__(self, config):
@@ -269,13 +271,7 @@ async def test_start_gateway_replace_writes_takeover_marker_before_sigterm(
         async def stop(self):
             self.session_store.close_all_db_handles()
 
-    _pid_state = {"alive": True}
-    def _mock_get_running_pid():
-        return 42 if _pid_state["alive"] else None
-    def _mock_remove_pid_file():
-        _pid_state["alive"] = False
-    monkeypatch.setattr("gateway.status.get_running_pid", _mock_get_running_pid)
-    monkeypatch.setattr("gateway.status.remove_pid_file", _mock_remove_pid_file)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda **kwargs: 42 if pid_state["alive"] else None)
     # Ownership guard (#89315): this test simulates a legitimate same-home
     # replace, so the persisted pid record must be a valid BOUND record for
     # the target pid in THIS home. start_time 0 matches the legacy fixture's
@@ -290,8 +286,9 @@ async def test_start_gateway_replace_writes_takeover_marker_before_sigterm(
             "hermes_home": str(tmp_path),
         },
     )
+    from gateway.status import _get_process_start_time
     monkeypatch.setattr(
-        "gateway.status._get_process_start_time", lambda pid: 0 if pid == 42 else None
+        "gateway.status._get_process_start_time", lambda pid: 0 if pid == 42 else _get_process_start_time(pid)
     )
     monkeypatch.setattr(
         "gateway.status_scoped_locks.release_all_scoped_locks",
@@ -299,7 +296,6 @@ async def test_start_gateway_replace_writes_takeover_marker_before_sigterm(
     )
     monkeypatch.setattr("gateway.status.write_takeover_marker", record_write_marker)
     monkeypatch.setattr("gateway.status.terminate_pid", record_terminate)
-    monkeypatch.setattr("gateway.run.os.getpid", lambda: 100)
     # Simulate old process exiting on first check so we don't loop into force-kill
     monkeypatch.setattr(
         "gateway.run.os.kill",
