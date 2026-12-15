@@ -1662,7 +1662,7 @@ def _handle_update_called_process_error(
     if unrestored := _unrestored_autostash_notice():
         print(unrestored)  # a stash taken this run that no settle step reported (#122557)
     stage = _format_update_failure_stage(e)
-    if _should_zip_fallback_on_update_error(e):
+    if not getattr(args, "_fleet_target", None) and _should_zip_fallback_on_update_error(e):
         print(f"⚠ {stage}: {e}")
         print("→ Falling back to ZIP download...")
         print()
@@ -1772,6 +1772,38 @@ def _update_run_channel(args) -> str:
         raise
 
 
+def _fetch_selected_source(git_cmd, branch, target_ref, release_sha, target_is_head, _windows_gateway_resume):
+    # A shallow checkout's plain fetch drags in ~the whole history and cannot finish inside
+    # the network cap (#123254); its grafts also make merge-base report orphan divergence
+    # (#123346, #124645). Unshallow it (commits only) first.
+    _heal_stale_shallow_checkout(_m().PROJECT_ROOT, branch)
+
+    if release_sha and target_is_head:
+        # A forward-only release can already be present.
+        fetch_args = None
+    elif release_sha:
+        fetch_args = ["fetch", "--no-tags", "origin", target_ref]
+    else:
+        fetch_args = ["fetch", "origin", _check.tracking_refspec("origin", branch)]
+    from hermes_cli.gitlock import fetch_with_partial_clone_recovery, is_partial_clone_pack_objects_crash
+    # Marking the unmarked packs clears the git 2.53+ partial-clone pack-objects crash (#124272).
+    if fetch_args is None:
+        fetch_result = subprocess.CompletedProcess([], 0)
+    else:
+        print("→ Fetching updates...")
+        fetch_result = fetch_with_partial_clone_recovery(
+            lambda gc, a: _git_run(gc, a, network=True), git_cmd, fetch_args, _m().PROJECT_ROOT)
+    if fetch_result.returncode != 0:
+        if is_partial_clone_pack_objects_crash(fetch_result.stderr or ""):
+            print("✗ git still crashed after marking this checkout's packs. See 'Fetch fails with"
+                  " should_include_obj' in https://hermes-agent.nousresearch.com/docs/getting-started/updating")
+        _print_fetch_failure(fetch_result.stderr, git_cmd=git_cmd, root=_m().PROJECT_ROOT)
+        _m()._resume_windows_gateways_after_update(_windows_gateway_resume)
+        _record_stop("git_timeout" if fetch_result.returncode == 124 else "disk_full"
+                     if "No space left on device" in (fetch_result.stderr or "") else "fetch_failed")
+        sys.exit(1)
+
+
 def _cmd_update_impl(args, gateway_mode: bool):
     """Apply the update; the command boundary owns errors, receipts and stdio."""
     # Marks this frame as the CURRENT updater for
@@ -1804,6 +1836,14 @@ def _cmd_update_impl(args, gateway_mode: bool):
         print(f"  (removed {lock} left by a git that was killed)")
     _check.clear_git_debris(_m().PROJECT_ROOT)
 
+    fleet = getattr(args, "_fleet_target", None)
+    if fleet:
+        from hermes_cli.update_fleet_target import pin_fleet_commit
+
+        fleet_sha = pin_fleet_commit(fleet, _m().PROJECT_ROOT, force=bool(getattr(args, "force", False)))
+    else:
+        fleet_sha = None
+
     opts = _resolve_update_options(args, gateway_mode)
     gw_input_fn, assume_yes = opts.gw_input_fn, opts.assume_yes
 
@@ -1812,9 +1852,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
 
     _pre_update_plan = _begin_update_receipt_and_plan(args)
 
-    # Backup before any git/file mutation; the snapshot id (None if disabled/failed) feeds
-    # the post-update cron-jobs safety net. A deliberate opt-out is recorded as a skip with its
-    # reason, not as a failed step (see _record_pre_update_backup_outcome).
+    # Back up before checkout preparation for the post-update cron-jobs safety net.
     pre_update_snapshot_id = _m()._run_pre_update_backup(args)
     _record_pre_update_backup_outcome(args, pre_update_snapshot_id)
     _record_snapshot_stage(args, pre_update_snapshot_id)
@@ -1838,11 +1876,17 @@ def _cmd_update_impl(args, gateway_mode: bool):
     completion_request = _source_completion_request(
         opts, _pre_update_plan, pre_update_snapshot_id, _windows_gateway_resume,
         had_desktop_app_before_update, gateway_mode)
-    branch = _m()._resolve_update_branch(args)
+    branch = fleet.branch if fleet else _m()._resolve_update_branch(args)
     completion_request["branch"] = branch
-    target_ref, release_sha, target_is_head, target_repository = _check.select_apply_target(
-        args, branch, completion_request, git_cmd=None if use_zip_update else git_cmd,
-        stop=lambda: _m()._resume_windows_gateways_after_update(_windows_gateway_resume))
+    if fleet_sha:
+        target_ref, release_sha, target_is_head, target_repository = fleet_sha, None, False, None
+        completion_request["expected_sha"] = fleet_sha
+        if fleet.partial_clone:
+            git_cmd.append("--no-lazy-fetch")
+    else:
+        target_ref, release_sha, target_is_head, target_repository = _check.select_apply_target(
+            args, branch, completion_request, git_cmd=None if use_zip_update else git_cmd,
+            stop=lambda: _m()._resume_windows_gateways_after_update(_windows_gateway_resume))
     branch = completion_request["branch"]
 
     if use_zip_update:
@@ -1873,37 +1917,10 @@ def _cmd_update_impl(args, gateway_mode: bool):
         # runs and failed restores preserve the stash but nothing ever mentioned it again.
         _m()._warn_orphaned_update_autostashes(git_cmd, _m().PROJECT_ROOT)
 
-        # A shallow checkout's plain fetch drags in ~the whole history and cannot finish inside
-        # the network cap (#123254); its grafts also make merge-base report orphan divergence
-        # (#123346, #124645). Unshallow it (commits only) first.
-        _heal_stale_shallow_checkout(_m().PROJECT_ROOT, branch)
-
-        if release_sha and target_is_head:
-            # Forward-only default: the checkout already contains the release; nothing to fetch.
-            fetch_args = None
-        elif release_sha:
-            fetch_args = ["fetch", "--no-tags", "origin", target_ref]
-        else:
-            fetch_args = ["fetch", "origin", _check.tracking_refspec("origin", branch)]
-        from hermes_cli.gitlock import fetch_with_partial_clone_recovery, is_partial_clone_pack_objects_crash
-        # Marking the unmarked packs clears the git 2.53+ partial-clone pack-objects crash (#124272).
-        if fetch_args is None:
-            fetch_result = subprocess.CompletedProcess([], 0)
-        else:
-            print("→ Fetching updates...")
-            fetch_result = fetch_with_partial_clone_recovery(
-                lambda gc, a: _git_run(gc, a, network=True), git_cmd, fetch_args, _m().PROJECT_ROOT)
-        if fetch_result.returncode != 0:
-            if is_partial_clone_pack_objects_crash(fetch_result.stderr or ""):
-                print("✗ git still crashed after marking this checkout's packs. See 'Fetch fails with"
-                      " should_include_obj' in https://hermes-agent.nousresearch.com/docs/getting-started/updating")
-            _print_fetch_failure(fetch_result.stderr, git_cmd=git_cmd, root=_m().PROJECT_ROOT)
-            _m()._resume_windows_gateways_after_update(_windows_gateway_resume)
-            _record_stop("git_timeout" if fetch_result.returncode == 124 else "disk_full"
-                         if "No space left on device" in (fetch_result.stderr or "") else "fetch_failed")
-            sys.exit(1)
-
-        _check.fetch_release_tag(git_cmd, _m().PROJECT_ROOT, completion_request)
+        if fleet_sha is None:
+            _fetch_selected_source(git_cmd, branch, target_ref, release_sha, target_is_head,
+                                   _windows_gateway_resume)
+            _check.fetch_release_tag(git_cmd, _m().PROJECT_ROOT, completion_request)
         current_branch = _current_branch_name(git_cmd, check=True)
         _commit.record_run_start(git_cmd, _m().PROJECT_ROOT)
         held_message = None
@@ -1927,8 +1944,8 @@ def _cmd_update_impl(args, gateway_mode: bool):
                 held_message=held_message)
             return
 
-        if release_sha:
-            print(f"→ Switching to source commit {release_sha[:10]}")
+        if exact_sha := fleet_sha or release_sha:
+            print(f"→ Switching to source commit {exact_sha[:10]}")
         elif commit_count > 0:
             print(f"→ Found {commit_count} new commit(s)")
         elif _plan.switched_without_new_commits:
@@ -1943,7 +1960,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
             gw_input_fn=gw_input_fn, discard_local_changes=opts.discard_local_changes,
             keep_stash=opts.keep_stash, target_ref=target_ref, pre_sync_sha=_plan.pre_sync_sha,
             rollback_branch=_plan.rollback_branch,
-            sync_upstream=is_fork and branch == "main" and not release_sha, assume_yes=assume_yes,
+            sync_upstream=is_fork and branch == "main" and not (fleet_sha or release_sha), assume_yes=assume_yes,
             in_place_update=_plan.in_place_update, _windows_gateway_resume=_windows_gateway_resume,
             expected_sha=completion_request.get("expected_sha"))
         _apply_pulled_update(
