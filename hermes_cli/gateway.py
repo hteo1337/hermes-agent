@@ -2893,20 +2893,23 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
         )
         if Path(entry).exists()
     ]
-    # A which() hit inside the fixed family adds nothing: skipping it keeps a default Windows layout's
-    # unit the same with or without the caller's Windows PATH (else `gateway status` says outdated).
-    candidates: list[str] = []
-    for executable in ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe"):
-        resolved = shutil.which(executable)
-        if resolved and os.path.normpath(Path(resolved).parent) not in fixed:
-            candidates.append(str(Path(resolved).parent))
+
+    def key(entry: str) -> str:
+        return entry.rstrip("/") or entry
+
+    # When every which() hit is a fixed entry it adds nothing but order, so skip it: a default Windows
+    # layout then yields one unit with or without the caller's Windows PATH (else status says outdated).
+    tools = ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe")
+    tool_dirs = [str(Path(found).parent) for found in map(shutil.which, tools) if found]
+    fixed_keys = {key(entry) for entry in fixed}
+    candidates = [] if all(key(d) in fixed_keys for d in tool_dirs) else list(tool_dirs)
     candidates += fixed
 
     result: list[str] = []
-    seen = {os.path.normpath(entry) for entry in path_entries if entry}
+    seen = {key(entry) for entry in path_entries if entry}
     for entry in candidates:
-        if entry and os.path.normpath(entry) not in seen:
-            seen.add(os.path.normpath(entry))
+        if entry and key(entry) not in seen:
+            seen.add(key(entry))
             result.append(entry)
     return result
 

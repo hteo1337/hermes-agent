@@ -460,12 +460,16 @@ class TestWslInteropPaths:
         monkeypatch.setattr(Path, "exists", lambda self: True)
         monkeypatch.setattr(
             gateway_cli.shutil, "which",
-            {"cmd.exe": "/opt/interop/cmd.exe", "powershell.exe": "/mnt/c/work/tools/powershell.exe"}.get,
+            {
+                "powershell.exe": "/mnt/c/work/tools/powershell.exe",
+                "cmd.exe": "/mnt/c/WINDOWS/system32/cmd.exe",
+                "explorer.exe": "/opt/interop/explorer.exe",
+            }.get,
         )
 
         result = gateway_cli._build_wsl_interop_paths(["/mnt/c/work/Tools"])
 
-        assert result[:3] == ["/mnt/c/work/tools", "/opt/interop", "/mnt/c/WINDOWS/system32"]
+        assert result[:3] == ["/mnt/c/work/tools", "/mnt/c/WINDOWS/system32", "/opt/interop"]
 
     def test_outside_wsl_nothing_is_added(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: False)
