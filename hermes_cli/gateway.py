@@ -2897,14 +2897,23 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
     def key(entry: str) -> str:
         return entry.rstrip("/") or entry
 
-    # A which() hit already on PATH or inside the fixed family (Windows system dirs ignore case) adds
+    # A which() hit already on PATH or inside the fixed family (same directory, any spelling) adds
     # nothing but order; when every hit is like that, skip them all so the unit doesn't depend on the
     # caller's Windows PATH (else `gateway status` says outdated). Otherwise keep base order.
     tools = ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe")
     tool_dirs = [str(Path(found).parent) for found in map(shutil.which, tools) if found]
     known = {key(entry) for entry in path_entries if entry}
-    fixed_folded = {key(entry).casefold() for entry in fixed}
-    extras = [d for d in tool_dirs if key(d) not in known and key(d).casefold() not in fixed_folded]
+
+    def is_fixed(directory: str) -> bool:
+        for entry in fixed:
+            try:
+                if key(directory) == key(entry) or os.path.samefile(directory, entry):
+                    return True
+            except OSError:
+                continue
+        return False
+
+    extras = [d for d in tool_dirs if key(d) not in known and not is_fixed(d)]
     candidates = list(tool_dirs) if extras else []
     candidates += fixed
 

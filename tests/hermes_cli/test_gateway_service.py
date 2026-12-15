@@ -444,6 +444,7 @@ class TestWslInteropPaths:
     def test_result_does_not_depend_on_the_callers_windows_path(self, monkeypatch, wsl_exe):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
         monkeypatch.setattr(Path, "exists", lambda self: True)
+        monkeypatch.setattr(gateway_cli.os.path, "samefile", lambda a, b: a.casefold() == b.casefold())
         resolved = {
             "powershell.exe": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
             "cmd.exe": "/mnt/c/WINDOWS/system32/cmd.exe",
