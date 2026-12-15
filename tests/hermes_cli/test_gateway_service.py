@@ -439,6 +439,22 @@ class TestWslInteropPaths:
         # entry the caller already has.
         assert "/mnt/d/heavy-app/bin" not in result
 
+    def test_result_does_not_depend_on_the_callers_windows_path(self, monkeypatch):
+        monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
+        monkeypatch.setattr(Path, "exists", lambda self: True)
+        resolved = {
+            "powershell.exe": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "cmd.exe": "/mnt/c/WINDOWS/system32/cmd.exe",
+            "explorer.exe": "/mnt/c/WINDOWS/explorer.exe",
+            "wsl.exe": "/mnt/c/Windows/System32/wsl.exe",
+        }
+        monkeypatch.setattr(gateway_cli.shutil, "which", resolved.get)
+        from_gateway = gateway_cli._build_wsl_interop_paths([])
+        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: None)
+        from_ssh = gateway_cli._build_wsl_interop_paths([])
+
+        assert from_gateway == from_ssh
+
     def test_outside_wsl_nothing_is_added(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: False)
         monkeypatch.setenv("PATH", "/usr/local/bin:/mnt/c/WINDOWS/system32")

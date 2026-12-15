@@ -2882,28 +2882,33 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
     if not is_wsl():
         return []
 
-    candidates: list[str] = []
-    for executable in ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe"):
-        resolved = shutil.which(executable)
-        if resolved:
-            candidates.append(str(Path(resolved).parent))
-    candidates += [
+    # Fixed System32 family first, then which()-resolved extras: the unit must not depend on the
+    # caller's PATH, or `gateway status` flags it outdated from shells that lack the Windows PATH.
+    candidates = [
         entry
         for entry in (
             "/mnt/c/WINDOWS/system32",
             "/mnt/c/WINDOWS",
             "/mnt/c/WINDOWS/System32/Wbem",
-            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/",
-            "/mnt/c/WINDOWS/System32/OpenSSH/",
+            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0",
+            "/mnt/c/WINDOWS/System32/OpenSSH",
         )
         if Path(entry).exists()
     ]
+    for executable in ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe"):
+        resolved = shutil.which(executable)
+        if resolved:
+            candidates.append(str(Path(resolved).parent))
+
+    def key(entry: str) -> str:
+        normalized = os.path.normpath(entry)
+        return normalized.casefold() if normalized.startswith("/mnt/") else normalized
 
     result: list[str] = []
-    seen = set(path_entries)
+    seen = {key(entry) for entry in path_entries if entry}
     for entry in candidates:
-        if entry and entry not in seen:
-            seen.add(entry)
+        if entry and key(entry) not in seen:
+            seen.add(key(entry))
             result.append(entry)
     return result
 
