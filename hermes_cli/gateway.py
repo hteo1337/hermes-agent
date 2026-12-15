@@ -3256,6 +3256,11 @@ def systemd_unit_is_current(system: bool = False, *, adopt_home: bool = True) ->
 
 
 _WSL_INTEROP_TOOLS = ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe")
+
+
+def _is_executable_file(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
 _UNIT_PATH_LINE = re.compile(r'^Environment="PATH=(.*)"$', re.MULTILINE)
 
 
@@ -3269,8 +3274,10 @@ def _drop_unresolvable_interop_dirs(installed: str, expected: str) -> str:
         return installed
     wanted = set(want.group(1).split(os.pathsep))
 
-    def is_tool_dir(entry: str) -> bool:
-        return any(os.path.isfile(os.path.join(entry, tool)) for tool in _WSL_INTEROP_TOOLS)
+    def is_tool_dir(entry: str) -> bool:  # an executable interop tool on a Windows drive mount
+        if not re.match(r"/mnt/[a-zA-Z]/", entry):
+            return False
+        return any(_is_executable_file(os.path.join(entry, tool)) for tool in _WSL_INTEROP_TOOLS)
 
     kept = [e for e in have.group(1).split(os.pathsep) if e in wanted or not is_tool_dir(e)]
     return installed[: have.start(1)] + os.pathsep.join(kept) + installed[have.end(1) :]

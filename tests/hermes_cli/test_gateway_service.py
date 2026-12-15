@@ -446,19 +446,20 @@ class TestWslInteropPaths:
         assert gateway_cli._build_wsl_interop_paths([]) == []
 
 
-    def test_ssh_caller_without_windows_path_accepts_the_gateways_tool_dirs(self, monkeypatch, tmp_path):
+    def test_ssh_caller_without_windows_path_accepts_the_gateways_tool_dirs(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
         monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: None)
-        tools = tmp_path / "v1.0"
-        tools.mkdir()
-        (tools / "powershell.exe").write_text("")
+        monkeypatch.setattr(gateway_cli, "_is_executable_file", lambda path: path.endswith("v1.0/powershell.exe"))
+        tools = "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0"
         unit = '[Service]\nEnvironment="PATH={}"\nExecStart=x\n'
         installed = unit.format(f"/usr/bin:{tools}:/mnt/c/WINDOWS")
         expected = unit.format("/usr/bin:/mnt/c/WINDOWS")
 
         assert gateway_cli._drop_unresolvable_interop_dirs(installed, expected) == expected
-        # A changed non-tool entry still counts as outdated.
+        # A changed non-tool entry still counts as outdated, even off a Windows drive with a cmd.exe in it.
         assert gateway_cli._drop_unresolvable_interop_dirs(unit.format("/old:/mnt/c/WINDOWS"), expected) != expected
+        node = unit.format("/opt/old-node/v1.0:/usr/bin:/mnt/c/WINDOWS")
+        assert gateway_cli._drop_unresolvable_interop_dirs(node, expected) == node
         # A caller that does resolve the tools compares strictly, as before.
         monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: "/mnt/c/WINDOWS/system32/cmd.exe")
         assert gateway_cli._drop_unresolvable_interop_dirs(installed, expected) == installed
