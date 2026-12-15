@@ -10,6 +10,7 @@ from hermes_cli.gateway_host_record import _discard_dead_host_record, _forget_ho
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -2882,8 +2883,8 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
     if not is_wsl():
         return []
 
-    # Fixed System32 family first, then which()-resolved extras: the unit must not depend on the
-    # caller's PATH, or `gateway status` flags it outdated from shells that lack the Windows PATH.
+    # Fixed System32 family first, then which()-resolved extras, so a default Windows layout yields the
+    # same unit with or without the caller's Windows PATH (else `gateway status` flags it outdated).
     candidates = [
         entry
         for entry in (
@@ -2901,8 +2902,9 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
             candidates.append(str(Path(resolved).parent))
 
     def key(entry: str) -> str:
+        # Windows drive mounts (/mnt/c/...) ignore case; other mounts may not.
         normalized = os.path.normpath(entry)
-        return normalized.casefold() if normalized.startswith("/mnt/") else normalized
+        return normalized.casefold() if re.match(r"/mnt/[A-Za-z](/|$)", normalized) else normalized
 
     result: list[str] = []
     seen = {key(entry) for entry in path_entries if entry}

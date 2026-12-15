@@ -455,6 +455,18 @@ class TestWslInteropPaths:
 
         assert from_gateway == from_ssh
 
+    def test_case_only_merges_windows_drive_paths(self, monkeypatch):
+        monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
+        monkeypatch.setattr(Path, "exists", lambda self: False)
+        monkeypatch.setattr(
+            gateway_cli.shutil, "which",
+            {"powershell.exe": "/mnt/data/tools/powershell.exe", "cmd.exe": "/mnt/C/Windows/System32/cmd.exe"}.get,
+        )
+
+        result = gateway_cli._build_wsl_interop_paths(["/mnt/data/Tools", "/mnt/c/WINDOWS/system32"])
+
+        assert result == ["/mnt/data/tools"]
+
     def test_outside_wsl_nothing_is_added(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: False)
         monkeypatch.setenv("PATH", "/usr/local/bin:/mnt/c/WINDOWS/system32")
