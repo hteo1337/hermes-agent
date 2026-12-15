@@ -3261,7 +3261,7 @@ _UNIT_PATH_LINE = re.compile(r'^Environment="PATH=(.*)"$', re.MULTILINE)
 
 def _drop_repeated_interop_dirs(installed: str, expected: str) -> str:
     """The gateway resolves powershell.exe to ``.../v1.0`` and the fixed list holds ``.../v1.0/``; a caller
-    without the Windows PATH (ssh) doesn't, so drop installed entries that only repeat an expected one."""
+    without the Windows PATH (ssh) doesn't, so drop installed Windows-drive entries that repeat an expected one."""
     if not is_wsl() or any(shutil.which(tool) for tool in _WSL_INTEROP_TOOLS):
         return installed
     have, want = _UNIT_PATH_LINE.search(installed), _UNIT_PATH_LINE.search(expected)
@@ -3269,7 +3269,8 @@ def _drop_repeated_interop_dirs(installed: str, expected: str) -> str:
         return installed
     wanted = want.group(1).split(os.pathsep)
     exact, stripped = set(wanted), {entry.rstrip("/") for entry in wanted}
-    kept = [e for e in have.group(1).split(os.pathsep) if e in exact or e.rstrip("/") not in stripped]
+    repeat = lambda e: e not in exact and e.rstrip("/") in stripped and re.match(r"/mnt/[a-zA-Z]/", e)
+    kept = [e for e in have.group(1).split(os.pathsep) if not repeat(e)]
     return installed[: have.start(1)] + os.pathsep.join(kept) + installed[have.end(1) :]
 
 
