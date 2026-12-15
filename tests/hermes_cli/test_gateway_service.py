@@ -439,21 +439,31 @@ class TestWslInteropPaths:
         # entry the caller already has.
         assert "/mnt/d/heavy-app/bin" not in result
 
-    def test_result_does_not_depend_on_the_callers_windows_path(self, monkeypatch):
+    @pytest.mark.parametrize("wsl_exe", ["/mnt/c/WINDOWS/system32/wsl.exe", "/mnt/c/Windows/System32/wsl.exe",
+                                         "/home/alice/.local/bin/wsl.exe"])
+    def test_result_does_not_depend_on_the_callers_windows_path(self, monkeypatch, wsl_exe):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
         monkeypatch.setattr(Path, "exists", lambda self: True)
         resolved = {
             "powershell.exe": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
             "cmd.exe": "/mnt/c/WINDOWS/system32/cmd.exe",
             "explorer.exe": "/mnt/c/WINDOWS/explorer.exe",
-            "wsl.exe": "/mnt/c/WINDOWS/system32/wsl.exe",
+            "wsl.exe": wsl_exe,
         }
+        path_entries = ["/home/alice/.local/bin"]
         monkeypatch.setattr(gateway_cli.shutil, "which", resolved.get)
-        from_gateway = gateway_cli._build_wsl_interop_paths([])
+        from_gateway = gateway_cli._build_wsl_interop_paths(path_entries)
         monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: None)
-        from_ssh = gateway_cli._build_wsl_interop_paths([])
+        from_ssh = gateway_cli._build_wsl_interop_paths(path_entries)
 
-        assert from_gateway == from_ssh
+        expected = [
+            "/mnt/c/WINDOWS/system32",
+            "/mnt/c/WINDOWS",
+            "/mnt/c/WINDOWS/System32/Wbem",
+            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0",
+            "/mnt/c/WINDOWS/System32/OpenSSH",
+        ]
+        assert from_gateway == from_ssh == expected
 
     def test_tool_dirs_outside_the_fixed_family_keep_case_and_precedence(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
