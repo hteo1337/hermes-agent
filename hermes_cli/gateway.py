@@ -10,6 +10,7 @@ from hermes_cli.gateway_host_record import _discard_dead_host_record, _forget_ho
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -3251,7 +3252,26 @@ def systemd_unit_is_current(system: bool = False, *, adopt_home: bool = True) ->
     expected = generate_systemd_unit(system=system, run_as_user=expected_user)
     # Ignore directives older systemd drops (RestartMaxDelaySec, RestartSteps) to avoid a perpetual "outdated" flag.
     norm = lambda text: _normalize_service_definition(_strip_optional_systemd_directives(text))
-    return norm(installed) == norm(expected)
+    return norm(_drop_repeated_interop_dirs(installed, expected)) == norm(expected)
+
+
+_WSL_INTEROP_TOOLS = ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe")
+_UNIT_PATH_LINE = re.compile(r'^Environment="PATH=(.*)"$', re.MULTILINE)
+
+
+def _drop_repeated_interop_dirs(installed: str, expected: str) -> str:
+    """The gateway resolves powershell.exe to ``.../v1.0`` and the fixed list holds ``.../v1.0/``; a caller
+    without the Windows PATH (ssh) doesn't, so drop installed Windows-drive entries that repeat an expected one."""
+    if not is_wsl() or any(shutil.which(tool) for tool in _WSL_INTEROP_TOOLS):
+        return installed
+    have, want = _UNIT_PATH_LINE.search(installed), _UNIT_PATH_LINE.search(expected)
+    if not have or not want:
+        return installed
+    wanted = want.group(1).split(os.pathsep)
+    exact, stripped = set(wanted), {entry.rstrip("/") for entry in wanted}
+    repeat = lambda e: e not in exact and e.rstrip("/") in stripped and re.match(r"/mnt/[a-zA-Z]/", e)
+    kept = [e for e in have.group(1).split(os.pathsep) if not repeat(e)]
+    return installed[: have.start(1)] + os.pathsep.join(kept) + installed[have.end(1) :]
 
 
 def _retire_hermes_replace_dropin(system: bool = False) -> bool:
