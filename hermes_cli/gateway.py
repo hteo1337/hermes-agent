@@ -3252,34 +3252,24 @@ def systemd_unit_is_current(system: bool = False, *, adopt_home: bool = True) ->
     expected = generate_systemd_unit(system=system, run_as_user=expected_user)
     # Ignore directives older systemd drops (RestartMaxDelaySec, RestartSteps) to avoid a perpetual "outdated" flag.
     norm = lambda text: _normalize_service_definition(_strip_optional_systemd_directives(text))
-    return norm(_drop_unresolvable_interop_dirs(installed, expected)) == norm(expected)
+    return norm(_drop_repeated_interop_dirs(installed, expected)) == norm(expected)
 
 
 _WSL_INTEROP_TOOLS = ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe")
-
-
-def _is_executable_file(path: str) -> bool:
-    return os.path.isfile(path) and os.access(path, os.X_OK)
-
 _UNIT_PATH_LINE = re.compile(r'^Environment="PATH=(.*)"$', re.MULTILINE)
 
 
-def _drop_unresolvable_interop_dirs(installed: str, expected: str) -> str:
-    """A caller without the Windows PATH (an ssh shell on WSL) can't resolve the interop tools, so its
-    expected unit lacks the tool dirs the gateway wrote. Drop only those from the installed PATH."""
+def _drop_repeated_interop_dirs(installed: str, expected: str) -> str:
+    """The gateway resolves powershell.exe to ``.../v1.0`` and the fixed list holds ``.../v1.0/``; a caller
+    without the Windows PATH (ssh) doesn't, so drop installed entries that only repeat an expected one."""
     if not is_wsl() or any(shutil.which(tool) for tool in _WSL_INTEROP_TOOLS):
         return installed
     have, want = _UNIT_PATH_LINE.search(installed), _UNIT_PATH_LINE.search(expected)
     if not have or not want:
         return installed
-    wanted = set(want.group(1).split(os.pathsep))
-
-    def is_tool_dir(entry: str) -> bool:  # an executable interop tool on a Windows drive mount
-        if not re.match(r"/mnt/[a-zA-Z]/", entry):
-            return False
-        return any(_is_executable_file(os.path.join(entry, tool)) for tool in _WSL_INTEROP_TOOLS)
-
-    kept = [e for e in have.group(1).split(os.pathsep) if e in wanted or not is_tool_dir(e)]
+    wanted = want.group(1).split(os.pathsep)
+    exact, stripped = set(wanted), {entry.rstrip("/") for entry in wanted}
+    kept = [e for e in have.group(1).split(os.pathsep) if e in exact or e.rstrip("/") not in stripped]
     return installed[: have.start(1)] + os.pathsep.join(kept) + installed[have.end(1) :]
 
 
