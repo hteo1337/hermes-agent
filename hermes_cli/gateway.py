@@ -10,7 +10,6 @@ from hermes_cli.gateway_host_record import _discard_dead_host_record, _forget_ho
 import json
 import logging
 import os
-import re
 import shutil
 import signal
 import socket
@@ -2883,9 +2882,7 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
     if not is_wsl():
         return []
 
-    # Fixed System32 family first, then which()-resolved extras, so a default Windows layout yields the
-    # same unit with or without the caller's Windows PATH (else `gateway status` flags it outdated).
-    candidates = [
+    fixed = [
         entry
         for entry in (
             "/mnt/c/WINDOWS/system32",
@@ -2896,21 +2893,20 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
         )
         if Path(entry).exists()
     ]
+    # A which() hit inside the fixed family adds nothing: skipping it keeps a default Windows layout's
+    # unit the same with or without the caller's Windows PATH (else `gateway status` says outdated).
+    candidates: list[str] = []
     for executable in ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe"):
         resolved = shutil.which(executable)
-        if resolved:
+        if resolved and os.path.normpath(Path(resolved).parent) not in fixed:
             candidates.append(str(Path(resolved).parent))
-
-    def key(entry: str) -> str:
-        # Windows drive mounts (/mnt/c/...) ignore case; other mounts may not.
-        normalized = os.path.normpath(entry)
-        return normalized.casefold() if re.match(r"/mnt/[A-Za-z](/|$)", normalized) else normalized
+    candidates += fixed
 
     result: list[str] = []
-    seen = {key(entry) for entry in path_entries if entry}
+    seen = {os.path.normpath(entry) for entry in path_entries if entry}
     for entry in candidates:
-        if entry and key(entry) not in seen:
-            seen.add(key(entry))
+        if entry and os.path.normpath(entry) not in seen:
+            seen.add(os.path.normpath(entry))
             result.append(entry)
     return result
 

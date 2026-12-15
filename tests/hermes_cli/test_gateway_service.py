@@ -446,7 +446,7 @@ class TestWslInteropPaths:
             "powershell.exe": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
             "cmd.exe": "/mnt/c/WINDOWS/system32/cmd.exe",
             "explorer.exe": "/mnt/c/WINDOWS/explorer.exe",
-            "wsl.exe": "/mnt/c/Windows/System32/wsl.exe",
+            "wsl.exe": "/mnt/c/WINDOWS/system32/wsl.exe",
         }
         monkeypatch.setattr(gateway_cli.shutil, "which", resolved.get)
         from_gateway = gateway_cli._build_wsl_interop_paths([])
@@ -455,17 +455,17 @@ class TestWslInteropPaths:
 
         assert from_gateway == from_ssh
 
-    def test_case_only_merges_windows_drive_paths(self, monkeypatch):
+    def test_tool_dirs_outside_the_fixed_family_keep_case_and_precedence(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
-        monkeypatch.setattr(Path, "exists", lambda self: False)
+        monkeypatch.setattr(Path, "exists", lambda self: True)
         monkeypatch.setattr(
             gateway_cli.shutil, "which",
-            {"powershell.exe": "/mnt/data/tools/powershell.exe", "cmd.exe": "/mnt/C/Windows/System32/cmd.exe"}.get,
+            {"cmd.exe": "/opt/interop/cmd.exe", "powershell.exe": "/mnt/c/work/tools/powershell.exe"}.get,
         )
 
-        result = gateway_cli._build_wsl_interop_paths(["/mnt/data/Tools", "/mnt/c/WINDOWS/system32"])
+        result = gateway_cli._build_wsl_interop_paths(["/mnt/c/work/Tools"])
 
-        assert result == ["/mnt/data/tools"]
+        assert result[:3] == ["/mnt/c/work/tools", "/opt/interop", "/mnt/c/WINDOWS/system32"]
 
     def test_outside_wsl_nothing_is_added(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: False)
