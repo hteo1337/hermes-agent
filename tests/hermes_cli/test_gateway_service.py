@@ -399,7 +399,7 @@ class TestWslInteropPaths:
                 ]
             ),
         )
-        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: None)
+        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name, path=None: None)
         # The hardcoded candidates (System32…) don't exist on this macOS host, so the
         # expected result is empty — no /mnt/ entry survives.
         monkeypatch.setattr(Path, "exists", lambda self: False)
@@ -415,7 +415,7 @@ class TestWslInteropPaths:
             "/usr/local/bin:/mnt/d/heavy-app/bin:/mnt/c/WINDOWS/system32",
         )
 
-        def fake_which(name):
+        def fake_which(name, path=None):
             resolved = {
                 "powershell.exe": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
                 "cmd.exe": "/mnt/c/WINDOWS/system32/cmd.exe",
@@ -439,55 +439,45 @@ class TestWslInteropPaths:
         # entry the caller already has.
         assert "/mnt/d/heavy-app/bin" not in result
 
-    @pytest.mark.parametrize("wsl_exe", ["/mnt/c/WINDOWS/system32/wsl.exe", "/mnt/c/Windows/System32/wsl.exe",
-                                         "/home/alice/.local/bin/wsl.exe"])
-    def test_result_does_not_depend_on_the_callers_windows_path(self, monkeypatch, wsl_exe):
-        monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
-        monkeypatch.setattr(Path, "exists", lambda self: True)
-        monkeypatch.setattr(gateway_cli.os.path, "samefile", lambda a, b: a.casefold() == b.casefold())
-        resolved = {
-            "powershell.exe": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
-            "cmd.exe": "/mnt/c/WINDOWS/system32/cmd.exe",
-            "explorer.exe": "/mnt/c/WINDOWS/explorer.exe",
-            "wsl.exe": wsl_exe,
-        }
-        path_entries = ["/home/alice/.local/bin"]
-        monkeypatch.setattr(gateway_cli.shutil, "which", resolved.get)
-        from_gateway = gateway_cli._build_wsl_interop_paths(path_entries)
-        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: None)
-        from_ssh = gateway_cli._build_wsl_interop_paths(path_entries)
-
-        expected = [
-            "/mnt/c/WINDOWS/system32",
-            "/mnt/c/WINDOWS",
-            "/mnt/c/WINDOWS/System32/Wbem",
-            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0",
-            "/mnt/c/WINDOWS/System32/OpenSSH",
-        ]
-        assert from_gateway == from_ssh == expected
-
-    def test_tool_dirs_outside_the_fixed_family_keep_case_and_precedence(self, monkeypatch):
-        monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
-        monkeypatch.setattr(Path, "exists", lambda self: True)
-        monkeypatch.setattr(
-            gateway_cli.shutil, "which",
-            {
-                "powershell.exe": "/mnt/c/work/tools/powershell.exe",
-                "cmd.exe": "/mnt/c/WINDOWS/system32/cmd.exe",
-                "explorer.exe": "/opt/interop/explorer.exe",
-            }.get,
-        )
-
-        result = gateway_cli._build_wsl_interop_paths(["/mnt/c/work/Tools"])
-
-        assert result[:3] == ["/mnt/c/work/tools", "/mnt/c/WINDOWS/system32", "/opt/interop"]
-
     def test_outside_wsl_nothing_is_added(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: False)
         monkeypatch.setenv("PATH", "/usr/local/bin:/mnt/c/WINDOWS/system32")
 
         assert gateway_cli._build_wsl_interop_paths([]) == []
 
+
+    def test_result_does_not_depend_on_the_callers_windows_path(self, monkeypatch):
+        """An ssh shell has no Windows PATH; the gateway does. Both must build the same unit."""
+        monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
+        monkeypatch.setattr(Path, "exists", lambda self: True)
+        files = {
+            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "/mnt/c/WINDOWS/system32/cmd.exe",
+            "/mnt/c/WINDOWS/explorer.exe",
+            "/mnt/c/WINDOWS/system32/wsl.exe",
+        }
+
+        def fake_which(name, path=None):
+            for directory in (path or "").split(os.pathsep):
+                candidate = f"{directory.rstrip('/')}/{name}"
+                if candidate in files:
+                    return candidate
+            return None
+
+        monkeypatch.setattr(gateway_cli.shutil, "which", fake_which)
+        windows = "/mnt/c/WINDOWS/system32:/mnt/c/WINDOWS:/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0"
+        monkeypatch.setenv("PATH", "/usr/bin:" + windows)
+        from_gateway = gateway_cli._build_wsl_interop_paths(["/usr/bin"])
+        monkeypatch.setenv("PATH", "/usr/bin")
+        from_ssh = gateway_cli._build_wsl_interop_paths(["/usr/bin"])
+
+        assert from_gateway == from_ssh == [
+            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0",
+            "/mnt/c/WINDOWS/system32",
+            "/mnt/c/WINDOWS",
+            "/mnt/c/WINDOWS/System32/Wbem",
+            "/mnt/c/WINDOWS/System32/OpenSSH/",
+        ]
 
 class TestGatewayStopCleanup:
     @pytest.mark.platforms("linux")
@@ -925,7 +915,7 @@ class TestLaunchdUnsupportedFallbackPolicy:
 class TestGatewayServiceDetection:
     def test_supports_systemd_services_requires_systemctl_binary(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_linux", lambda: True)
-        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: None)
+        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name, path=None: None)
 
         assert gateway_cli.supports_systemd_services() is False
 

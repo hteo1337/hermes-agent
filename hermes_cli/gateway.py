@@ -2888,37 +2888,26 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
             "/mnt/c/WINDOWS/system32",
             "/mnt/c/WINDOWS",
             "/mnt/c/WINDOWS/System32/Wbem",
-            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0",
-            "/mnt/c/WINDOWS/System32/OpenSSH",
+            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/",
+            "/mnt/c/WINDOWS/System32/OpenSSH/",
         )
         if Path(entry).exists()
     ]
+    # Search the fixed dirs after the caller's PATH, so a shell without the Windows PATH (ssh)
+    # resolves the same tools as the gateway does; otherwise `gateway status` reports outdated.
+    search_path = os.pathsep.join([os.environ.get("PATH", ""), *fixed])
+    candidates: list[str] = []
+    for executable in ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe"):
+        resolved = shutil.which(executable, path=search_path)
+        if resolved:
+            candidates.append(str(Path(resolved).parent))
+    candidates += fixed
 
     def key(entry: str) -> str:
         return entry.rstrip("/") or entry
 
-    # A which() hit already on PATH or inside the fixed family (same directory, any spelling) adds
-    # nothing but order; when every hit is like that, skip them all so the unit doesn't depend on the
-    # caller's Windows PATH (else `gateway status` says outdated). Otherwise keep base order.
-    tools = ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe")
-    tool_dirs = [str(Path(found).parent) for found in map(shutil.which, tools) if found]
-    known = {key(entry) for entry in path_entries if entry}
-
-    def is_fixed(directory: str) -> bool:
-        for entry in fixed:
-            try:
-                if key(directory) == key(entry) or os.path.samefile(directory, entry):
-                    return True
-            except OSError:
-                continue
-        return False
-
-    extras = [d for d in tool_dirs if key(d) not in known and not is_fixed(d)]
-    candidates = list(tool_dirs) if extras else []
-    candidates += fixed
-
     result: list[str] = []
-    seen = set(known)
+    seen = {key(entry) for entry in path_entries if entry}
     for entry in candidates:
         if entry and key(entry) not in seen:
             seen.add(key(entry))
