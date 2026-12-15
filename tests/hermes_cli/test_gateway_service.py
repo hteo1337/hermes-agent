@@ -458,7 +458,7 @@ class TestWslInteropPaths:
         }
 
         def fake_which(name, path=None):
-            for directory in (path or "").split(os.pathsep):
+            for directory in (os.environ["PATH"] if path is None else path).split(os.pathsep):
                 candidate = f"{directory.rstrip('/')}/{name}"
                 if candidate in files:
                     return candidate
@@ -471,6 +471,9 @@ class TestWslInteropPaths:
         monkeypatch.setenv("PATH", "/usr/bin")
         from_ssh = gateway_cli._build_wsl_interop_paths(["/usr/bin"])
 
+        files.add("/opt/wrapper/wsl.exe")
+        monkeypatch.setenv("PATH", "/opt/wrapper:/usr/bin")
+        assert gateway_cli._build_wsl_interop_paths(["/usr/bin"])[0] == "/opt/wrapper"
         assert from_gateway == from_ssh == [
             "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0",
             "/mnt/c/WINDOWS/system32",

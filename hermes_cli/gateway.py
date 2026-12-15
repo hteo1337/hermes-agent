@@ -2893,14 +2893,15 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
         )
         if Path(entry).exists()
     ]
-    # Search the fixed dirs after the caller's PATH, so a shell without the Windows PATH (ssh)
-    # resolves the same tools as the gateway does; otherwise `gateway status` reports outdated.
-    search_path = os.pathsep.join([os.environ.get("PATH", ""), *fixed])
-    candidates: list[str] = []
-    for executable in ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe"):
-        resolved = shutil.which(executable, path=search_path)
-        if resolved:
-            candidates.append(str(Path(resolved).parent))
+
+    def tool_dirs(search_path: str | None) -> list[str]:
+        tools = ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe")
+        found = (shutil.which(name, path=search_path) for name in tools)
+        return [str(Path(resolved).parent) for resolved in found if resolved]
+
+    # A shell without the Windows PATH (ssh) resolves no tool; look them up in the fixed dirs then, so
+    # it builds the same unit as the gateway (else `gateway status` says outdated). Else base behavior.
+    candidates = tool_dirs(None) or (tool_dirs(os.pathsep.join(fixed)) if fixed else [])
     candidates += fixed
 
     def key(entry: str) -> str:
