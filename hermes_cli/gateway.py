@@ -10,6 +10,7 @@ from hermes_cli.gateway_host_record import _discard_dead_host_record, _forget_ho
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -2882,7 +2883,12 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
     if not is_wsl():
         return []
 
-    fixed = [
+    candidates: list[str] = []
+    for executable in ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe"):
+        resolved = shutil.which(executable)
+        if resolved:
+            candidates.append(str(Path(resolved).parent))
+    candidates += [
         entry
         for entry in (
             "/mnt/c/WINDOWS/system32",
@@ -2894,24 +2900,11 @@ def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
         if Path(entry).exists()
     ]
 
-    def tool_dirs(search_path: str | None) -> list[str]:
-        tools = ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe")
-        found = (shutil.which(name, path=search_path) for name in tools)
-        return [str(Path(resolved).parent) for resolved in found if resolved]
-
-    # A shell without the Windows PATH (ssh) resolves no tool; look them up in the fixed dirs then, so
-    # it builds the same unit as the gateway (else `gateway status` says outdated). Else base behavior.
-    candidates = tool_dirs(None) or (tool_dirs(os.pathsep.join(fixed)) if fixed else [])
-    candidates += fixed
-
-    def key(entry: str) -> str:
-        return entry.rstrip("/") or entry
-
     result: list[str] = []
-    seen = {key(entry) for entry in path_entries if entry}
+    seen = set(path_entries)
     for entry in candidates:
-        if entry and key(entry) not in seen:
-            seen.add(key(entry))
+        if entry and entry not in seen:
+            seen.add(entry)
             result.append(entry)
     return result
 
@@ -3259,7 +3252,28 @@ def systemd_unit_is_current(system: bool = False, *, adopt_home: bool = True) ->
     expected = generate_systemd_unit(system=system, run_as_user=expected_user)
     # Ignore directives older systemd drops (RestartMaxDelaySec, RestartSteps) to avoid a perpetual "outdated" flag.
     norm = lambda text: _normalize_service_definition(_strip_optional_systemd_directives(text))
-    return norm(installed) == norm(expected)
+    return norm(_drop_unresolvable_interop_dirs(installed, expected)) == norm(expected)
+
+
+_WSL_INTEROP_TOOLS = ("powershell.exe", "cmd.exe", "explorer.exe", "wsl.exe")
+_UNIT_PATH_LINE = re.compile(r'^Environment="PATH=(.*)"$', re.MULTILINE)
+
+
+def _drop_unresolvable_interop_dirs(installed: str, expected: str) -> str:
+    """A caller without the Windows PATH (an ssh shell on WSL) can't resolve the interop tools, so its
+    expected unit lacks the tool dirs the gateway wrote. Drop only those from the installed PATH."""
+    if not is_wsl() or any(shutil.which(tool) for tool in _WSL_INTEROP_TOOLS):
+        return installed
+    have, want = _UNIT_PATH_LINE.search(installed), _UNIT_PATH_LINE.search(expected)
+    if not have or not want:
+        return installed
+    wanted = set(want.group(1).split(os.pathsep))
+
+    def is_tool_dir(entry: str) -> bool:
+        return any(os.path.isfile(os.path.join(entry, tool)) for tool in _WSL_INTEROP_TOOLS)
+
+    kept = [e for e in have.group(1).split(os.pathsep) if e in wanted or not is_tool_dir(e)]
+    return installed[: have.start(1)] + os.pathsep.join(kept) + installed[have.end(1) :]
 
 
 def _retire_hermes_replace_dropin(system: bool = False) -> bool:

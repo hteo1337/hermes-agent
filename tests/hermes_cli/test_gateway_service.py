@@ -399,7 +399,7 @@ class TestWslInteropPaths:
                 ]
             ),
         )
-        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name, path=None: None)
+        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: None)
         # The hardcoded candidates (System32…) don't exist on this macOS host, so the
         # expected result is empty — no /mnt/ entry survives.
         monkeypatch.setattr(Path, "exists", lambda self: False)
@@ -415,7 +415,7 @@ class TestWslInteropPaths:
             "/usr/local/bin:/mnt/d/heavy-app/bin:/mnt/c/WINDOWS/system32",
         )
 
-        def fake_which(name, path=None):
+        def fake_which(name):
             resolved = {
                 "powershell.exe": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
                 "cmd.exe": "/mnt/c/WINDOWS/system32/cmd.exe",
@@ -446,41 +446,22 @@ class TestWslInteropPaths:
         assert gateway_cli._build_wsl_interop_paths([]) == []
 
 
-    def test_result_does_not_depend_on_the_callers_windows_path(self, monkeypatch):
-        """An ssh shell has no Windows PATH; the gateway does. Both must build the same unit."""
+    def test_ssh_caller_without_windows_path_accepts_the_gateways_tool_dirs(self, monkeypatch, tmp_path):
         monkeypatch.setattr(gateway_cli, "is_wsl", lambda: True)
-        monkeypatch.setattr(Path, "exists", lambda self: True)
-        files = {
-            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
-            "/mnt/c/WINDOWS/system32/cmd.exe",
-            "/mnt/c/WINDOWS/explorer.exe",
-            "/mnt/c/WINDOWS/system32/wsl.exe",
-        }
+        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: None)
+        tools = tmp_path / "v1.0"
+        tools.mkdir()
+        (tools / "powershell.exe").write_text("")
+        unit = '[Service]\nEnvironment="PATH={}"\nExecStart=x\n'
+        installed = unit.format(f"/usr/bin:{tools}:/mnt/c/WINDOWS")
+        expected = unit.format("/usr/bin:/mnt/c/WINDOWS")
 
-        def fake_which(name, path=None):
-            for directory in (os.environ["PATH"] if path is None else path).split(os.pathsep):
-                candidate = f"{directory.rstrip('/')}/{name}"
-                if candidate in files:
-                    return candidate
-            return None
-
-        monkeypatch.setattr(gateway_cli.shutil, "which", fake_which)
-        windows = "/mnt/c/WINDOWS/system32:/mnt/c/WINDOWS:/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0"
-        monkeypatch.setenv("PATH", "/usr/bin:" + windows)
-        from_gateway = gateway_cli._build_wsl_interop_paths(["/usr/bin"])
-        monkeypatch.setenv("PATH", "/usr/bin")
-        from_ssh = gateway_cli._build_wsl_interop_paths(["/usr/bin"])
-
-        files.add("/opt/wrapper/wsl.exe")
-        monkeypatch.setenv("PATH", "/opt/wrapper:/usr/bin")
-        assert gateway_cli._build_wsl_interop_paths(["/usr/bin"])[0] == "/opt/wrapper"
-        assert from_gateway == from_ssh == [
-            "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0",
-            "/mnt/c/WINDOWS/system32",
-            "/mnt/c/WINDOWS",
-            "/mnt/c/WINDOWS/System32/Wbem",
-            "/mnt/c/WINDOWS/System32/OpenSSH/",
-        ]
+        assert gateway_cli._drop_unresolvable_interop_dirs(installed, expected) == expected
+        # A changed non-tool entry still counts as outdated.
+        assert gateway_cli._drop_unresolvable_interop_dirs(unit.format("/old:/mnt/c/WINDOWS"), expected) != expected
+        # A caller that does resolve the tools compares strictly, as before.
+        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: "/mnt/c/WINDOWS/system32/cmd.exe")
+        assert gateway_cli._drop_unresolvable_interop_dirs(installed, expected) == installed
 
 class TestGatewayStopCleanup:
     @pytest.mark.platforms("linux")
@@ -918,7 +899,7 @@ class TestLaunchdUnsupportedFallbackPolicy:
 class TestGatewayServiceDetection:
     def test_supports_systemd_services_requires_systemctl_binary(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "is_linux", lambda: True)
-        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name, path=None: None)
+        monkeypatch.setattr(gateway_cli.shutil, "which", lambda name: None)
 
         assert gateway_cli.supports_systemd_services() is False
 
