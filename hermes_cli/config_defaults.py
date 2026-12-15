@@ -2293,9 +2293,9 @@ DEFAULT_CONFIG = {
     "updates": {
         # Passive version/banner checks only; explicit `hermes update --check` remains enabled.
         "check": True,
-        # Non-empty = this host is deployed outside `hermes update` (e.g. a pinned fork branch);
-        # every update surface refuses and prints this text as the deploy command.
+        # Deployment command shown when standard updates refuse an externally managed install.
         "managed_externally": "",
+        "deploy_remote": "",  # Remote name for --fleet.
         # Branch a bare `hermes update` uses when neither --branch nor --channel is given
         # (e.g. a host parked on a fork base branch). Empty = channel default.
         "pinned_branch": "",

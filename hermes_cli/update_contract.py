@@ -107,7 +107,7 @@ def _operator_managed_refusal() -> Optional[UpdateRefusal]:
     return UpdateRefusal(code=MANAGED_EXTERNALLY_CODE, message=message, update_command=how)
 
 
-def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
+def evaluate_update_admission(project_root: Path, *, fleet: bool = False) -> Optional[UpdateRefusal]:
     """Return an :class:`UpdateRefusal` when in-place update must not run.
 
     ``None`` means the install is eligible for in-place update (git checkout or unknown-but-
@@ -116,8 +116,7 @@ def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
     if is_commit_build(project_root):
         return UpdateRefusal("commit-build", COMMIT_BUILD_UPDATE_MESSAGE, "")
 
-    managed = _operator_managed_refusal()
-    if managed is not None:
+    if not fleet and (managed := _operator_managed_refusal()) is not None:
         return managed
 
     # Layer 1: baked provenance marker — authoritative when present.

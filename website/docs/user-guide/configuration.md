@@ -251,10 +251,13 @@ updates:
   non_interactive_local_changes: stash  # stash | discard
   auto_switch_parked_branch: true       # auto-switch a clean, fully merged parked branch back to main
   managed_externally: ""          # Deployment command shown when Hermes refuses to apply an update
+  deploy_remote: ""              # Existing Git remote used by hermes update --fleet
   pinned_branch: ""              # Default branch for updates without an explicit branch or channel
 ```
 
-Set `managed_externally` to your operator deployment command when an external process owns updates. The CLI, dashboard, and Desktop then refuse to apply an in-place update and show the command to use. Set `pinned_branch` to a branch on the install's remote to make a bare `hermes update` target that branch. Explicit `--branch` and `--channel` selections take precedence.
+Set `managed_externally` to your operator deployment command when an external process owns updates. The CLI, dashboard, and Desktop then show the deployment command when refusing standard updates. Set `pinned_branch` to a branch on the install's remote to make a bare `hermes update` target that branch. Explicit `--branch` and `--channel` selections take precedence.
+
+For fleet Git checkouts, set `deploy_remote` to the operator's remote name and `pinned_branch` to the deployment branch. Run `hermes update --fleet` to deploy that branch's commit through the usual dependency sync and service restarts, even when `managed_externally` is set. A changed commit lands with detached HEAD. Use `--fleet --plan` or `--fleet --check` to see the remote, branch and commit. Normal startup recovery still runs before the preview. A commit that does not descend from HEAD requires `--force`. Use the external deployment command for older builds without fleet support or for legacy treeless origin checkouts.
 
 `pre_update_backup` is the single pre-update safety knob: `quick` (default) snapshots critical state files (pairing data, cron jobs, config, auth; files over 1 GiB are skipped) into `state-snapshots/`; `full` additionally zips all of `HERMES_HOME` into `backups/` and can add minutes on large homes; `off` disables both. Legacy booleans are honored (`true` → `full`, `false` → `off`).
 
