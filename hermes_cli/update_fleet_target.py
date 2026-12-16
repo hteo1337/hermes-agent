@@ -148,8 +148,24 @@ def read_update_settings() -> dict:
     return updates or {}
 
 
+def _fleet_git(root: Path) -> list[str]:
+    """Resolve Git as the ordinary updater does, and refuse a checkout Git resolves elsewhere."""
+    from hermes_cli._subprocess_compat import expose_pm_git
+    from hermes_cli.update_cmd import _base_git_cmd
+    from hermes_cli.update_cmd_git import _enclosing_repo_of_checkout, _ensure_non_trampoline_git
+
+    try:
+        expose_pm_git(root)
+    except Exception as exc:  # pm.ensure raises installer-specific errors
+        raise ValueError(f"Could not provide Git for the fleet update: {exc}") from exc
+    git = _ensure_non_trampoline_git(_base_git_cmd())
+    if enclosing := _enclosing_repo_of_checkout(git, root):
+        raise ValueError(f"Git resolves this checkout to the enclosing repository {enclosing}; refusing the fleet update.")
+    return git
+
+
 def load_fleet_target(args, root: Path) -> FleetTarget:
-    from hermes_cli.update_cmd import _base_git_cmd, _git_run
+    from hermes_cli.update_cmd import _git_run
 
     for option in ("branch", "channel", "set_channel", "install_id", "list_venv_holders"):
         value = getattr(args, option, None)
@@ -161,7 +177,7 @@ def load_fleet_target(args, root: Path) -> FleetTarget:
     if not (root / ".git").exists():
         raise ValueError("--fleet requires a Git checkout.")
 
-    git = _base_git_cmd()
+    git = _fleet_git(root)
     if _git_run(git, ["check-ref-format", f"refs/heads/{branch}"], root).returncode:
         raise ValueError("updates.pinned_branch must name a valid Git branch.")
     remotes = _git_run(git, ["remote"], root, check=True).stdout.splitlines()
@@ -201,10 +217,10 @@ def _refuse_path_collisions(git, root: Path, pre: str, target: str) -> None:
 
 
 def preview_fleet_target(target: FleetTarget, root: Path) -> None:
-    from hermes_cli.update_cmd import _base_git_cmd, _capture_head_sha, _git_run
+    from hermes_cli.update_cmd import _capture_head_sha, _git_run
 
-    git = _base_git_cmd()
     try:
+        git = _fleet_git(root)
         result = _git_run(
             git, ["ls-remote", "--exit-code", "--heads", "--", target.remote, target.ref],
             root, network=True,
@@ -222,9 +238,12 @@ def preview_fleet_target(target: FleetTarget, root: Path) -> None:
 
 def pin_fleet_commit(fleet: FleetTarget, root: Path, *, force: bool) -> str:
     """Fetch one branch and validate its exact commit before the ordinary update writes the tree."""
-    from hermes_cli.update_cmd import _base_git_cmd, _git_run
+    from hermes_cli.update_cmd import _git_run
 
-    git = _base_git_cmd()
+    try:
+        git = _fleet_git(root)
+    except ValueError as exc:
+        raise OSError(str(exc)) from exc
     if fleet.partial_clone:
         git.append("--no-lazy-fetch")
         # Ordinary completion converts legacy treeless origin clones by fetching from origin.
