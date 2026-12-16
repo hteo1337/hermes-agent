@@ -533,10 +533,13 @@ def _enclosing_repo_of_checkout(git_cmd, root: Path) -> Optional[str]:
     directory), and every stash, reset and clean would then run on the user's files there (#146032).
     """
     top = _git_run(git_cmd, ["rev-parse", "--show-toplevel"], cwd=root)
-    found = top.stdout.strip()
+    found = top.stdout.rstrip("\r\n")  # only the line terminator: a folder name may end in a space
     if top.returncode != 0 or not found:
         return None
-    same = os.path.normcase(os.path.realpath(found)) == os.path.normcase(os.path.realpath(root))
+    try:
+        same = os.path.samefile(found, root)  # filesystem identity survives case-folding and aliases
+    except OSError:
+        same = os.path.normcase(os.path.realpath(found)) == os.path.normcase(os.path.realpath(root))
     return None if same else found
 
 

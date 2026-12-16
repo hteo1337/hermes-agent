@@ -151,14 +151,21 @@ def read_update_settings() -> dict:
 def _fleet_git(root: Path) -> list[str]:
     """Resolve Git as the ordinary updater does, and refuse a checkout Git resolves elsewhere."""
     from hermes_cli._subprocess_compat import expose_pm_git
-    from hermes_cli.update_cmd import _base_git_cmd
-    from hermes_cli.update_cmd_git import _enclosing_repo_of_checkout, _ensure_non_trampoline_git
+    from hermes_cli.update_cmd import _base_git_cmd, _locate_real_git
+    from hermes_cli.update_cmd_git import _enclosing_repo_of_checkout, _git_is_trampoline
 
     try:
         expose_pm_git(root)
     except Exception as exc:  # pm.ensure raises installer-specific errors
         raise ValueError(f"Could not provide Git for the fleet update: {exc}") from exc
-    git = _ensure_non_trampoline_git(_base_git_cmd())
+    git = _base_git_cmd()
+    if sys.platform == "win32" and _git_is_trampoline(git):
+        # Fleet mode deploys an exact commit, so it has no ZIP fallback to offer.
+        if (real_git := _locate_real_git()) is None:
+            raise ValueError("Git on PATH is a broken Git-for-Windows trampoline and no real git was found; "
+                             "install Git for Windows, then re-run the fleet update.")
+        print(f"⚠ Detected a broken git trampoline; switching to real git at {real_git}")
+        git = [str(real_git), *git[1:]]
     if enclosing := _enclosing_repo_of_checkout(git, root):
         raise ValueError(f"Git resolves this checkout to the enclosing repository {enclosing}; refusing the fleet update.")
     return git

@@ -207,3 +207,15 @@ def test_fleet_refuses_damaged_checkout_inside_another_repo(fleet, tmp_path, mon
         assert "enclosing repository" in capsys.readouterr().out
     assert "refs/hermes-update" not in subprocess.run(
         ["git", "show-ref"], cwd=outer, capture_output=True, text=True).stdout
+
+
+def test_root_guard_accepts_trailing_space_and_case_alias(tmp_path):
+    from hermes_cli.update_cmd_git import _enclosing_repo_of_checkout
+
+    root = tmp_path / "Checkout "
+    root.mkdir()
+    git(root, "init", "-q")
+    assert _enclosing_repo_of_checkout(["git"], root) is None
+    alias = tmp_path / "cHECKOUT "
+    if alias.exists():  # case-insensitive filesystem (macOS, Windows)
+        assert _enclosing_repo_of_checkout(["git"], alias) is None
