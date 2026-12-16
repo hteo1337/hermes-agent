@@ -148,19 +148,6 @@ def read_update_settings() -> dict:
     return updates or {}
 
 
-def display_url(url: str) -> str:
-    """The remote URL without userinfo, so a token embedded in it is never printed."""
-    from urllib.parse import urlsplit, urlunsplit
-
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return "<unparseable URL>"
-    if "@" not in parts.netloc:
-        return url
-    return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]))
-
-
 def _fleet_git(root: Path) -> list[str]:
     """Resolve Git as the ordinary updater does, and refuse a checkout Git resolves elsewhere."""
     from hermes_cli._subprocess_compat import expose_pm_git

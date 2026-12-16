@@ -92,7 +92,7 @@ def test_fleet_previews_read_only_and_applies_pinned_fork(fleet, capsys, monkeyp
 
     fleet.invoke("--fleet", "--yes")
     out = capsys.readouterr().out
-    assert f"Deploying fleet target fork/main:\n  {fleet.fork}" in out and "Updating from fork" not in out
+    assert "Deploying fleet target fork/main from remote 'fork'" in out and "Updating from fork" not in out
     assert git(fleet.root, "rev-parse", "HEAD") == fleet.target
     assert git(fleet.root, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert git(fleet.root, "rev-parse", "origin/main") == fleet.base

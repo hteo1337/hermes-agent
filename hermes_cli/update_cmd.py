@@ -1599,12 +1599,8 @@ def _prepare_git_command(*, checkout_move=None, fleet=None) -> tuple[bool, list,
     is_fork = _is_fork(origin_url)
 
     if fleet:
-        # The fleet target was fetched from the deploy remote, not origin.
-        from hermes_cli.update_fleet_target import display_url
-
-        fleet_url = _git_run(git_cmd, ["remote", "get-url", "--", fleet.remote]).stdout.strip()
-        print(f"→ Deploying fleet target {fleet.label}:")
-        print(f"  {display_url(fleet_url) if fleet_url else fleet.remote}")
+        # Name the deploy remote, not origin; its URL is never printed since it may carry a token.
+        print(f"→ Deploying fleet target {fleet.label} from remote '{fleet.remote}'")
         print()
     elif is_fork:
         print("⚠ Updating from fork:")
