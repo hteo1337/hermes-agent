@@ -91,6 +91,8 @@ def test_fleet_previews_read_only_and_applies_pinned_fork(fleet, capsys, monkeyp
         assert not fleet.requests
 
     fleet.invoke("--fleet", "--yes")
+    out = capsys.readouterr().out
+    assert f"Deploying fleet target fork/main:\n  {fleet.fork}" in out and "Updating from fork" not in out
     assert git(fleet.root, "rev-parse", "HEAD") == fleet.target
     assert git(fleet.root, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert git(fleet.root, "rev-parse", "origin/main") == fleet.base
@@ -189,3 +191,19 @@ def test_fleet_refuses_target_without_fork_module(fleet, capsys):
     assert "lacks fleet update support" in capsys.readouterr().out
     assert git(fleet.root, "rev-parse", "HEAD") == fleet.base
 
+
+def test_fleet_refuses_damaged_checkout_inside_another_repo(fleet, tmp_path, monkeypatch, capsys):
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    git(outer, "init", "-qb", "main")
+    git(outer, "remote", "add", "fork", str(fleet.fork))
+    nested = outer / "hermes"
+    (nested / ".git").mkdir(parents=True)
+    monkeypatch.setattr(main, "PROJECT_ROOT", nested)
+    for args in (("--fleet", "--plan"), ("--fleet", "--yes")):
+        with pytest.raises(SystemExit) as exc:
+            fleet.invoke(*args)
+        assert exc.value.code == 2
+        assert "enclosing repository" in capsys.readouterr().out
+    assert "refs/hermes-update" not in subprocess.run(
+        ["git", "show-ref"], cwd=outer, capture_output=True, text=True).stdout

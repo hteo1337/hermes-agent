@@ -1557,7 +1557,7 @@ def _record_update_initiator() -> None:
             _completion_receipt.record_fact("initiator", "desktop")
 
 
-def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
+def _prepare_git_command(*, checkout_move=None, fleet=None) -> tuple[bool, list, bool]:
     """Return ``(use_zip_update, git_cmd, is_fork)``; ``sys.exit(1)`` when not a git repo
     on a non-Windows host (Windows falls back to ZIP: broken git file I/O, AV, NTFS filters).
     *checkout_move* binds the churn cleanups' file writes to the paused gateways' tree gate."""
@@ -1598,7 +1598,13 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
     origin_url = _m()._get_origin_url(git_cmd, _m().PROJECT_ROOT)
     is_fork = _is_fork(origin_url)
 
-    if is_fork:
+    if fleet:
+        # The fleet target was fetched from the deploy remote, not origin.
+        fleet_url = _git_run(git_cmd, ["remote", "get-url", "--", fleet.remote]).stdout.strip()
+        print(f"→ Deploying fleet target {fleet.label}:")
+        print(f"  {fleet_url or fleet.remote}")
+        print()
+    elif is_fork:
         print("⚠ Updating from fork:")
         print(f"  {origin_url}")
         print()
@@ -1871,7 +1877,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
         or _m()._desktop_dist_exists(desktop_dir)
         or bool(_m()._installed_desktop_apps()))
 
-    use_zip_update, git_cmd, is_fork = _prepare_git_command(checkout_move=_moves_for(_windows_gateway_resume))
+    use_zip_update, git_cmd, is_fork = _prepare_git_command(checkout_move=_moves_for(_windows_gateway_resume), fleet=fleet)
 
     completion_request = _source_completion_request(
         opts, _pre_update_plan, pre_update_snapshot_id, _windows_gateway_resume,
