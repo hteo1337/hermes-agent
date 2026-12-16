@@ -13,13 +13,26 @@ from hermes_cli.update_inventory import UpdatePlan
 
 def git(root, *args):
     return subprocess.run(
-        ["git", *args], cwd=root, check=True, capture_output=True, text=True,
+        ["git", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
 
 def commit(root, message):
     git(root, "add", "-A")
-    git(root, "-c", "user.name=Fleet", "-c", "user.email=fleet@example.invalid", "commit", "-qm", message)
+    git(
+        root,
+        "-c",
+        "user.name=Fleet",
+        "-c",
+        "user.email=fleet@example.invalid",
+        "commit",
+        "-qm",
+        message,
+    )
     return git(root, "rev-parse", "HEAD")
 
 
@@ -28,7 +41,9 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "git-config"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
-    origin, fork, checkout = (tmp_path / name for name in ("origin", "fork", "checkout"))
+    origin, fork, checkout = (
+        tmp_path / name for name in ("origin", "fork", "checkout")
+    )
     origin.mkdir()
     git(origin, "init", "-qb", "main")
     module = "hermes_cli/update_fleet_target.py"
@@ -43,17 +58,25 @@ def fleet(tmp_path, monkeypatch):
         (repo / "content.txt").write_text(content, encoding="utf-8")
         commit(repo, content)
     target = git(fork, "rev-parse", "HEAD")
-    settings = dict(managed_externally="manual deployment", deploy_remote="fork", pinned_branch="main")
+    settings = dict(
+        managed_externally="manual deployment",
+        deploy_remote="fork",
+        pinned_branch="main",
+    )
     config.save_config({"updates": settings})
 
     monkeypatch.setattr(main, "PROJECT_ROOT", checkout)
-    monkeypatch.setattr("hermes_cli.update_owning_install.retarget_to_owning_install", lambda *_: None)
+    monkeypatch.setattr(
+        "hermes_cli.update_owning_install.retarget_to_owning_install", lambda *_: None
+    )
     monkeypatch.setattr(main, "_install_hangup_protection", lambda **_: None)
     monkeypatch.setattr(main, "_finalize_update_output", lambda *_: None)
     monkeypatch.setattr(main, "_resume_windows_gateways_after_update", lambda *_: None)
     monkeypatch.setattr(update_cmd, "_pause_gateways_for_update", lambda *_: None)
     monkeypatch.setattr(main, "_installed_desktop_apps", list)
-    monkeypatch.setattr("hermes_cli.update_inventory.collect_runtime_inventory", UpdatePlan)
+    monkeypatch.setattr(
+        "hermes_cli.update_inventory.collect_runtime_inventory", UpdatePlan
+    )
     monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: "fleet-snapshot")
     requests = []
 
@@ -72,14 +95,25 @@ def fleet(tmp_path, monkeypatch):
         parsed.func(parsed)
 
     return SimpleNamespace(
-        origin=origin, fork=fork, root=checkout, module=module, base=base, target=target,
-        invoke=invoke, trace=trace, requests=requests, settings=settings,
+        origin=origin,
+        fork=fork,
+        root=checkout,
+        module=module,
+        base=base,
+        target=target,
+        invoke=invoke,
+        trace=trace,
+        requests=requests,
+        settings=settings,
     )
 
 
 def test_fleet_previews_read_only_and_applies_pinned_fork(fleet, capsys, monkeypatch):
-    monkeypatch.setattr(main, "_sync_with_upstream_if_needed",
-                        lambda *_, **__: pytest.fail("fleet deploy reached upstream sync"))
+    monkeypatch.setattr(
+        main,
+        "_sync_with_upstream_if_needed",
+        lambda *_, **__: pytest.fail("fleet deploy reached upstream sync"),
+    )
     refs = git(fleet.root, "show-ref")
     index = (fleet.root / ".git/index").read_bytes()
     for flag in ("--plan", "--check"):
@@ -92,7 +126,10 @@ def test_fleet_previews_read_only_and_applies_pinned_fork(fleet, capsys, monkeyp
 
     fleet.invoke("--fleet", "--yes")
     out = capsys.readouterr().out
-    assert "Deploying fleet target fork/main from remote 'fork'" in out and "Updating from fork" not in out
+    assert (
+        "Deploying fleet target fork/main from remote 'fork'" in out
+        and "Updating from fork" not in out
+    )
     assert git(fleet.root, "rev-parse", "HEAD") == fleet.target
     assert git(fleet.root, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert git(fleet.root, "rev-parse", "origin/main") == fleet.base
@@ -105,7 +142,9 @@ def test_fleet_previews_read_only_and_applies_pinned_fork(fleet, capsys, monkeyp
     assert not any("built-in: git push " in line for line in trace)
 
 
-@pytest.mark.parametrize("args", [(), ("--branch", "main"), ("--channel", "main"), ("--check",)])
+@pytest.mark.parametrize(
+    "args", [(), ("--branch", "main"), ("--channel", "main"), ("--check",)]
+)
 def test_managed_update_still_refuses(fleet, args, capsys):
     with pytest.raises(SystemExit) as exc:
         fleet.invoke(*args)
@@ -117,7 +156,9 @@ def test_managed_update_still_refuses(fleet, args, capsys):
 
 @pytest.mark.parametrize("key", ["deploy_remote", "pinned_branch"])
 def test_fleet_requires_both_config_keys(fleet, key, capsys):
-    config.save_config({"updates": {k: v for k, v in fleet.settings.items() if k != key}})
+    config.save_config(
+        {"updates": {k: v for k, v in fleet.settings.items() if k != key}}
+    )
     with pytest.raises(SystemExit) as exc:
         fleet.invoke("--fleet", "--check")
 
@@ -147,7 +188,9 @@ def test_fleet_refuses_tracked_changes_before_fetch(fleet, flag, capsys):
         fleet.invoke("--fleet", "--yes")
 
     assert exc.value.code == 1
-    assert ("assume-unchanged or skip-worktree" if flag else "tracked changes") in capsys.readouterr().out
+    assert (
+        "assume-unchanged or skip-worktree" if flag else "tracked changes"
+    ) in capsys.readouterr().out
     assert "built-in: git fetch " not in fleet.trace.read_text(encoding="utf-8")
     assert path.read_text(encoding="utf-8") == "# local edit\n"
 
@@ -192,7 +235,9 @@ def test_fleet_refuses_target_without_fork_module(fleet, capsys):
     assert git(fleet.root, "rev-parse", "HEAD") == fleet.base
 
 
-def test_fleet_refuses_damaged_checkout_inside_another_repo(fleet, tmp_path, monkeypatch, capsys):
+def test_fleet_refuses_damaged_checkout_inside_another_repo(
+    fleet, tmp_path, monkeypatch, capsys
+):
     outer = tmp_path / "outer"
     outer.mkdir()
     git(outer, "init", "-qb", "main")
@@ -205,8 +250,12 @@ def test_fleet_refuses_damaged_checkout_inside_another_repo(fleet, tmp_path, mon
             fleet.invoke(*args)
         assert exc.value.code == 2
         assert "enclosing repository" in capsys.readouterr().out
-    assert "refs/hermes-update" not in subprocess.run(
-        ["git", "show-ref"], cwd=outer, capture_output=True, text=True).stdout
+    assert (
+        "refs/hermes-update"
+        not in subprocess.run(
+            ["git", "show-ref"], cwd=outer, capture_output=True, text=True
+        ).stdout
+    )
 
 
 def test_root_guard_accepts_trailing_space_and_case_alias(tmp_path):
@@ -219,3 +268,8 @@ def test_root_guard_accepts_trailing_space_and_case_alias(tmp_path):
     alias = tmp_path / "cHECKOUT "
     if alias.exists():  # case-insensitive filesystem (macOS, Windows)
         assert _enclosing_repo_of_checkout(["git"], alias) is None
+    outer = tmp_path / "outer \n"  # Git prints this root followed by its own LF
+    nested = outer / "hermes"
+    (nested / ".git").mkdir(parents=True)
+    git(outer, "init", "-q")
+    assert _enclosing_repo_of_checkout(["git"], nested) == str(outer.resolve())
