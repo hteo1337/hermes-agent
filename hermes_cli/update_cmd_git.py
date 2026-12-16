@@ -532,21 +532,11 @@ def _enclosing_repo_of_checkout(git_cmd, root: Path) -> Optional[str]:
     With a damaged ``.git`` git walks up to the nearest enclosing repository (a git-managed home
     directory), and every stash, reset and clean would then run on the user's files there (#146032).
     """
-    from hermes_cli.update_custody import run_git
-
-    # Bytes, not text: universal newlines would rewrite CR/LF that belong to the path itself.
-    top = run_git(git_cmd, ["rev-parse", "--show-toplevel"], cwd=root, capture_output=True,
-                  creationflags=windows_hide_flags())
-    raw = top.stdout.removesuffix(b"\n")  # git ends the path with exactly one LF
-    if top.returncode != 0 or not raw:
+    top = _git_run(git_cmd, ["rev-parse", "--show-toplevel"], cwd=root)
+    found = top.stdout.strip()
+    if top.returncode != 0 or not found:
         return None
-    found = raw.decode("utf-8", "surrogateescape")
-    real_found, real_root = os.path.realpath(found), os.path.realpath(root)
-    same = os.path.normcase(real_found) == os.path.normcase(real_root)
-    if not same and real_found.casefold() == real_root.casefold():
-        # Only a letter-case spelling of the same directory (case-insensitive volume) is accepted.
-        with suppress(OSError):
-            same = os.path.samefile(real_found, real_root)
+    same = os.path.normcase(os.path.realpath(found)) == os.path.normcase(os.path.realpath(root))
     return None if same else found
 
 
