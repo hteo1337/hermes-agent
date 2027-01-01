@@ -459,6 +459,7 @@ export function useGatewayBoot({
     }
 
     let bootCompleted = false
+    let reconnectRefresh = 0
     // The other way a cold boot concludes. Main keeps startHermes() available
     // after the renderer gave up, and every later getConnection() caller
     // re-enters it, replaying `backend.resolve` (running:true) then
@@ -669,10 +670,11 @@ export function useGatewayBoot({
         // A manual retry may finish after the user has moved to another route.
         if (!manual || (isActivePrimary() && gatewayActivationEpoch() === manual.activationEpoch)) {
           reconcileBusyStatesOnReconnect()
-          await Promise.all([
-            callbacksRef.current.refreshHermesConfig().catch(() => undefined),
-            callbacksRef.current.refreshSessions().catch(() => undefined)
-          ])
+          // Not awaited: a hung read must not hold the reconnect attempt across the next drop.
+          const refresh = ++reconnectRefresh
+          const shouldPublish = () => !cancelled && refresh === reconnectRefresh
+          void callbacksRef.current.refreshHermesConfig(false, shouldPublish).catch(() => undefined)
+          void callbacksRef.current.refreshSessions(shouldPublish).catch(() => undefined)
         }
       } catch (err) {
         // OAuth session expired mid-reconnect: surface the actionable "sign in
@@ -1782,6 +1784,8 @@ export function useGatewayBoot({
 
         completeDesktopBoot()
         bootCompleted = true
+        // A socket lost while the reads above ran had no reconnect owner yet; no-op when open.
+        scheduleReconnect()
         bootRetryAttempt = 0
         bootAttemptStartedAt = null
         // A Docker/SSH terminal backend that fails its probe means shell

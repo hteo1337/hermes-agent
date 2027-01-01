@@ -559,6 +559,47 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(mintCalls).toBe(2)
   })
 
+  it.each(['ticket', 'settings', 'sessions'] as const)(
+    'a local reconnect that loses its %s read still dials again without an app restart',
+    async lost => {
+      const desktop = (window as unknown as { hermesDesktop: ReturnType<typeof fakeDesktop> }).hermesDesktop
+      // Main's local descriptor never carries a ticket; only a successful mint does.
+      const wsUrl = 'ws://127.0.0.1:8642/api/ws?native_dial=unminted'
+      const local = { ...primaryConn, authMode: 'native', mode: 'local', wsUrl } as unknown as typeof primaryConn
+      const minted = 'ws://127.0.0.1:8642/api/ws?native_dial=nonce&ticket=one-use'
+      desktop.getConnection.mockResolvedValue(local)
+      desktop.getGatewayWsUrl.mockResolvedValue(minted)
+      desktop.getConnectionFor.mockResolvedValue(local as never)
+      desktop.getGatewayWsUrlFor.mockResolvedValue(minted)
+      const hung = () => new Promise<void>(() => undefined)
+      const settings = vi.fn(async () => undefined as void)
+      const sessions = vi.fn(async () => undefined as void)
+
+      render(<Harness refreshHermesConfig={settings} refreshSessions={sessions} />)
+      await flushAsync()
+      expect($gatewayState.get()).toBe('open')
+
+      if (lost === 'ticket') {
+        desktop.getGatewayWsUrl.mockRejectedValueOnce(new Error('Gateway ticket bootstrap failed'))
+      } else {
+        ;(lost === 'settings' ? settings : sessions).mockImplementationOnce(hung)
+        act(() => FakeWebSocket.instances[0].drop())
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000)
+        })
+        expect(FakeWebSocket.instances).toHaveLength(2)
+      }
+
+      act(() => FakeWebSocket.instances.at(-1)!.drop())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000)
+      })
+
+      expect(FakeWebSocket.instances).toHaveLength(lost === 'ticket' ? 2 : 3)
+      expect($gatewayState.get()).toBe('open')
+    }
+  )
+
   it('runs post-reconnect refreshHermesConfig and refreshSessions in parallel with independent error isolation', async () => {
     const heldConfigRefresh = deferred<void>()
     let configCalls = 0

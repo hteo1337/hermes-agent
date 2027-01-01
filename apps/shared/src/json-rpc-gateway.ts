@@ -263,7 +263,16 @@ export class JsonRpcGatewayClient {
 
     this.setState('connecting')
 
-    const socket = this.options.socketFactory?.(wsUrl) ?? new WebSocket(wsUrl)
+    let socket: WebSocket
+
+    try {
+      socket = this.options.socketFactory?.(wsUrl) ?? new WebSocket(wsUrl)
+    } catch (error) {
+      // No socket means no close/timeout event: a lingering 'connecting' would swallow every later dial.
+      this.setState('error')
+      throw error
+    }
+
     const transport = socketTransport(socket)
     this.socket = socket
     this.channel.stopHeartbeat()
@@ -313,10 +322,19 @@ export class JsonRpcGatewayClient {
 
         settled = true
         cleanup()
-        this.channel.attach(transport)
-        // Install session barriers before open listeners can start history
-        // reads. Replay stays fire-and-forget; connect latency is unchanged.
-        this.fetchReplay()
+
+        try {
+          this.channel.attach(transport)
+          // Install session barriers before open listeners can start history
+          // reads. Replay stays fire-and-forget; connect latency is unchanged.
+          this.fetchReplay()
+        } catch (error) {
+          this.invalidate()
+          reject(error)
+
+          return
+        }
+
         this.setState('open')
         resolve()
       }
@@ -879,7 +897,12 @@ export class JsonRpcGatewayClient {
     this.state = state
 
     for (const handler of this.stateHandlers) {
-      handler(state)
+      // One faulty observer must not abort the dial that is reporting its state.
+      try {
+        handler(state)
+      } catch (error) {
+        console.error('Gateway state listener failed', error)
+      }
     }
   }
 }
