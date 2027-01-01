@@ -1288,7 +1288,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
 
     const refreshHermesConfig = async (_force = false, shouldPublish?: () => boolean) => {
-      if (!shouldPublish) {
+      // The cold-boot read precedes `desktop.settings`; only the two switches count.
+      if (!shouldPublish || !desktop.settings) {
         return
       }
 

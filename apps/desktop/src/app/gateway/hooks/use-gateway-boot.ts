@@ -23,6 +23,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { browserLaunchProfile } from '@/lib/platform'
 import {
   BACKEND_BOOT_WAIT_TIMEOUT_MS,
+  isTimeoutError,
   RECONNECT_ATTEMPT_TIMEOUT_MS,
   withPausableTimeout,
   withTimeout
@@ -68,6 +69,7 @@ import { type GatewayReconnectOptions, reconnectGateway, registerGatewayReconnec
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
+  currentGatewaySwitchToken,
   endGatewaySwitch,
   isCurrentGatewaySwitch,
   registerGatewaySwitchLifecycle
@@ -459,7 +461,16 @@ export function useGatewayBoot({
     }
 
     let bootCompleted = false
-    let reconnectRefresh = 0
+    let connectRefresh = 0
+
+    // A read that outlives its connect attempt may publish only until a newer connect or switch.
+    const ownConnectRefresh = () => {
+      const refresh = ++connectRefresh
+      const switchToken = currentGatewaySwitchToken()
+
+      return () => !cancelled && refresh === connectRefresh && isCurrentGatewaySwitch(switchToken)
+    }
+
     // The other way a cold boot concludes. Main keeps startHermes() available
     // after the renderer gave up, and every later getConnection() caller
     // re-enters it, replaying `backend.resolve` (running:true) then
@@ -671,8 +682,12 @@ export function useGatewayBoot({
         if (!manual || (isActivePrimary() && gatewayActivationEpoch() === manual.activationEpoch)) {
           reconcileBusyStatesOnReconnect()
           // Not awaited: a hung read must not hold the reconnect attempt across the next drop.
-          const refresh = ++reconnectRefresh
-          const shouldPublish = () => !cancelled && refresh === reconnectRefresh
+          const ownsRefresh = ownConnectRefresh()
+          const refreshEpoch = gatewayActivationEpoch()
+
+          const shouldPublish = () =>
+            ownsRefresh() && dialRevision === primaryRouteRevision && refreshEpoch === gatewayActivationEpoch()
+
           void callbacksRef.current.refreshHermesConfig(false, shouldPublish).catch(() => undefined)
           void callbacksRef.current.refreshSessions(shouldPublish).catch(() => undefined)
         }
@@ -1761,22 +1776,31 @@ export function useGatewayBoot({
           progress: 97
         })
 
-        await Promise.all([
+        const ownsRefresh = ownConnectRefresh()
+
+        const initialReads = Promise.all([
           // The pre-connect seed already applied the configured default; this
           // post-connect pass covers the remote backend default. Non-fatal: a
           // failed sync must not abort boot (the remembered cwd remains).
-          seedDefaultCwd().catch(err => console.warn('Failed to sync default workspace cwd post-connect', err)),
-          callbacksRef.current.refreshHermesConfig(),
+          seedDefaultCwd(ownsRefresh).catch(err => console.warn('Failed to sync default workspace cwd post-connect', err)),
+          callbacksRef.current.refreshHermesConfig(false, ownsRefresh),
           // Session-list population is never boot-fatal. The gateway WS is
           // already open by this point — a failed sidebar fetch (transient
           // blip, or an endpoint the fallback couldn't cover) must leave the
           // app usable with an empty sidebar (the reconnect/turn refreshes
           // retry it), not brick boot behind the "Hermes couldn't start"
           // overlay. Matches the reconnect + softSwitch call sites.
-          callbacksRef.current.refreshSessions().catch(() => {
+          callbacksRef.current.refreshSessions(ownsRefresh).catch(() => {
             setSessionsLoading(false)
           })
         ])
+
+        // Auto-reconnect arms only once boot completes, so a hung read must not hold it open.
+        await withTimeout(initialReads, RECONNECT_ATTEMPT_TIMEOUT_MS, 'Timed out loading initial data').catch(err => {
+          if (!isTimeoutError(err)) {
+            throw err
+          }
+        })
 
         if (cancelled) {
           return

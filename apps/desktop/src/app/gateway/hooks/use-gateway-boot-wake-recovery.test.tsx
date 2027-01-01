@@ -7,7 +7,7 @@ import { LIVENESS_PROBE_TIMEOUT_MS, LIVENESS_REPROBE_DELAY_MS } from '@/lib/gate
 import { $desktopBoot } from '@/store/boot'
 import { closeSecondaryGateways, ensureGatewayForAgent } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
-import { endGatewaySwitch } from '@/store/gateway-switch'
+import { beginGatewaySwitch, endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $connection, $gatewayState, setActiveSessionId } from '@/store/session'
@@ -559,7 +559,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(mintCalls).toBe(2)
   })
 
-  it.each(['ticket', 'settings', 'sessions'] as const)(
+  it.each(['ticket', 'settings', 'sessions', 'first settings'] as const)(
     'a local reconnect that loses its %s read still dials again without an app restart',
     async lost => {
       const desktop = (window as unknown as { hermesDesktop: ReturnType<typeof fakeDesktop> }).hermesDesktop
@@ -575,11 +575,17 @@ describe('useGatewayBoot tab-wake recovery', () => {
       const settings = vi.fn(async () => undefined as void)
       const sessions = vi.fn(async () => undefined as void)
 
+      if (lost === 'first settings') {
+        settings.mockImplementationOnce(hung)
+      }
+
       render(<Harness refreshHermesConfig={settings} refreshSessions={sessions} />)
       await flushAsync()
       expect($gatewayState.get()).toBe('open')
 
-      if (lost === 'ticket') {
+      if (lost === 'first settings') {
+        // The drop below lands while the first boot read is still hanging.
+      } else if (lost === 'ticket') {
         desktop.getGatewayWsUrl.mockRejectedValueOnce(new Error('Gateway ticket bootstrap failed'))
       } else {
         ;(lost === 'settings' ? settings : sessions).mockImplementationOnce(hung)
@@ -592,11 +598,17 @@ describe('useGatewayBoot tab-wake recovery', () => {
 
       act(() => FakeWebSocket.instances.at(-1)!.drop())
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(5_000)
+        await vi.advanceTimersByTimeAsync(lost === 'first settings' ? 25_000 : 5_000)
       })
 
-      expect(FakeWebSocket.instances).toHaveLength(lost === 'ticket' ? 2 : 3)
+      expect(FakeWebSocket.instances).toHaveLength(lost === 'settings' || lost === 'sessions' ? 3 : 2)
       expect($gatewayState.get()).toBe('open')
+
+      // A connection apply revokes the reads that outlived their reconnect.
+      const [, mayPublish] = settings.mock.lastCall as unknown as [boolean, () => boolean]
+      expect(mayPublish()).toBe(true)
+      act(() => endGatewaySwitch(beginGatewaySwitch()))
+      expect(mayPublish()).toBe(false)
     }
   )
 
