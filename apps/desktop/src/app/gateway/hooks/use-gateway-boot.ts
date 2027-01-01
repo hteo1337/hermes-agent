@@ -682,12 +682,8 @@ export function useGatewayBoot({
         if (!manual || (isActivePrimary() && gatewayActivationEpoch() === manual.activationEpoch)) {
           reconcileBusyStatesOnReconnect()
           // Not awaited: a hung read must not hold the reconnect attempt across the next drop.
-          const ownsRefresh = ownConnectRefresh()
-          const refreshEpoch = gatewayActivationEpoch()
-
-          const shouldPublish = () =>
-            ownsRefresh() && dialRevision === primaryRouteRevision && refreshEpoch === gatewayActivationEpoch()
-
+          // Both reads fence profile changes themselves; revoking on re-activation would strand loading.
+          const shouldPublish = ownConnectRefresh()
           void callbacksRef.current.refreshHermesConfig(false, shouldPublish).catch(() => undefined)
           void callbacksRef.current.refreshSessions(shouldPublish).catch(() => undefined)
         }
