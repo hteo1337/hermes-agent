@@ -21,14 +21,16 @@ def darwin_child_pids(pid: int) -> Optional[set]:
             lib.proc_listchildpids.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
             lib.proc_listchildpids.restype = ctypes.c_int
             _LIBPROC = lib
+        ctypes.set_errno(0)
         estimate = _LIBPROC.proc_listchildpids(pid, None, 0)
-        if estimate < 0:
+        if estimate < 0 or (estimate == 0 and ctypes.get_errno()):
             return None
         capacity = estimate + 64
         for _ in range(4):
             buf = (ctypes.c_int * capacity)()
+            ctypes.set_errno(0)
             count = _LIBPROC.proc_listchildpids(pid, buf, ctypes.sizeof(buf))
-            if count < 0:
+            if count < 0 or (count == 0 and ctypes.get_errno()):  # libproc reports a failed listing as 0
                 return None
             if count < capacity:  # a full buffer may have truncated the list
                 return {p for p in buf[:count] if p > 0}

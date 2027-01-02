@@ -41,3 +41,19 @@ def test_darwin_children_drop_a_pid_that_is_not_a_child(monkeypatch):
         for proc in (stranger, parent):
             proc.kill()
             proc.wait()
+
+
+def test_a_failed_listing_is_not_an_empty_one(monkeypatch):
+    import ctypes
+    from types import SimpleNamespace
+
+    def listing(error):
+        def call(*_a):
+            ctypes.set_errno(error)
+            return 0
+        return SimpleNamespace(proc_listchildpids=call)
+
+    monkeypatch.setattr(process_tree, "_LIBPROC", listing(1))
+    assert process_tree.darwin_child_pids(1) is None
+    monkeypatch.setattr(process_tree, "_LIBPROC", listing(0))
+    assert process_tree.darwin_child_pids(1) == set()

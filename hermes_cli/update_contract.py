@@ -84,34 +84,30 @@ def _steward_refusal(steward: str) -> UpdateRefusal:
     return UpdateRefusal(code=steward, message=steward_update_message(steward), update_command=command)
 
 
-MANAGED_EXTERNALLY_CODE = "managed-externally"
+def operator_managed_refusal() -> Optional[UpdateRefusal]:
+    """Refusal when the root config's ``updates.managed_externally`` names the operator's own deploy path.
 
+    An unreadable config refuses too: a fork host must not move to a release because its policy is unknown."""
+    from hermes_cli.update_channel import read_channel_config
 
-def _operator_managed_refusal() -> Optional[UpdateRefusal]:
-    """Refusal when ``updates.managed_externally`` names the operator's own deploy path.
-
-    A host pinned to a fork branch by an external deploy must not be moved by
-    ``hermes update`` (CLI, dashboard or Desktop fan-out) to a channel target.
-    """
     try:
-        from hermes_cli.update_fleet_target import read_update_settings
-
-        how = read_update_settings().get("managed_externally")
-    except ValueError as exc:
-        logger.debug("managed_externally config read failed: %s", exc)
+        updates = read_channel_config().get("updates") or {}
+        how = str(updates.get("managed_externally") or "").strip()
+    except Exception as exc:
+        logger.debug("updates.managed_externally could not be read: %s", exc)
+        return UpdateRefusal(
+            "managed-externally",
+            "✗ Could not read the update policy from config.yaml, so no update was applied.\n"
+            "  Fix the file, then run `hermes update` again.", "hermes update")
+    if not how:
         return None
-    if not isinstance(how, str) or not how.strip():
-        return None
-    how = how.strip()
-    message = (
+    return UpdateRefusal(
+        "managed-externally",
         "✗ Updates on this host are managed outside `hermes update` (updates.managed_externally).\n"
-        f"  Deploy with: {how}\n"
-        "  No update was applied; your install is unchanged."
-    )
-    return UpdateRefusal(code=MANAGED_EXTERNALLY_CODE, message=message, update_command=how)
+        f"  Deploy with: {how}\n  No update was applied; your install is unchanged.", how)
 
 
-def evaluate_update_admission(project_root: Path, *, fleet: bool = False) -> Optional[UpdateRefusal]:
+def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
     """Return an :class:`UpdateRefusal` when in-place update must not run.
 
     ``None`` means the install is eligible for in-place update (git checkout or unknown-but-
@@ -120,7 +116,7 @@ def evaluate_update_admission(project_root: Path, *, fleet: bool = False) -> Opt
     if is_commit_build(project_root):
         return UpdateRefusal("commit-build", COMMIT_BUILD_UPDATE_MESSAGE, "")
 
-    if not fleet and (managed := _operator_managed_refusal()) is not None:
+    if (managed := operator_managed_refusal()) is not None:
         return managed
 
     # Layer 1: baked provenance marker — authoritative when present.

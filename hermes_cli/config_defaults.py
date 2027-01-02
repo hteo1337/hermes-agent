@@ -1,4 +1,4 @@
-# health: allow FILE_LINES -- fork fleet deploys: call sites only; the logic lives in hermes_cli/update_fleet_target.py
+# health: allow FILE_LINES -- fork fleet deploys: one config key; the logic lives in hermes_cli/update_contract.py
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -2252,12 +2252,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "updates": {
         # Passive version/banner checks only; explicit `hermes update --check` remains enabled.
         "check": True,
-        # Deployment command shown when standard updates refuse an externally managed install.
+        # Operator's own deploy command; when set, `hermes update` refuses on every surface and shows it.
         "managed_externally": "",
-        "deploy_remote": "",  # Remote name for --fleet.
-        # Branch a bare `hermes update` uses when neither --branch nor --channel is given
-        # (e.g. a host parked on a fork base branch). Empty = channel default.
-        "pinned_branch": "",
         # Pre-update backup. quick = snapshot small critical state (pairing JSONs, cron jobs,
         # config.yaml, .env, auth.json, profile DBs) into <HERMES_HOME>/state-snapshots/, skipping
         # files >1 GiB; restore via ``/snapshot``. full = quick PLUS a ``hermes backup`` zip in

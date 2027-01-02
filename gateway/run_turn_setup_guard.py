@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
 from agent.i18n import t
+from agent.message_sanitization import strip_internal_markup
 from agent.stream_diag import turn_trace_begin, turn_trace_mark
 from agent.turn_facade_lease import STOPPED_BEFORE_START
 from gateway.bot_peer_notices import automatic_notices_allowed, mark_public_followup, public_failure_notice
@@ -182,7 +183,7 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 "session_id": session_entry.session_id,
                 "message": prepared.message_text[:500],
                 "reply_to_message_id": str(event.reply_to_message_id or ""),
-                "reply_to_text": str(event.reply_to_text or "")[:2000],
+                "reply_to_text": (strip_internal_markup(event.reply_to_text) or "")[:2000],
                 "reply_to_is_own_message": bool(event.reply_to_is_own_message),
             }
             await runner.hooks.emit("agent:start", hook_ctx)

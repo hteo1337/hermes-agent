@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# health: allow FILE_LINES -- fork fleet deploys: call sites only; the logic lives in hermes_cli/update_fleet_target.py
 """Hermes CLI - Main entry point.
 
 Usage:
@@ -1952,7 +1951,6 @@ def _update_preflight_handled(args) -> bool:
     from hermes_cli.update_channel import handle_metadata_args
     from hermes_cli.update_cmd_common import _record_stop
 
-    fleet = getattr(args, "_fleet_target", None)
     if getattr(args, "check_state_compat", False):
         from hermes_cli.update_state_compat import run_check_state_compat
         run_check_state_compat(args)
@@ -1968,7 +1966,7 @@ def _update_preflight_handled(args) -> bool:
     # --plan is read-only and deployment-kind aware, so it runs BEFORE the
     # docker/nix/apt refusal gates: on an image/package-managed install the
     # plan itself reports "not updatable in place" plus the right mechanism.
-    if getattr(args, "plan", False) and fleet is None:
+    if getattr(args, "plan", False):
         # Read-only plan phase (#91277 Phase 2): inventory every running Hermes runtime across profiles, its
         # supervisor, and its running code version — without mutating anything. Safe on a live fleet.
         from hermes_cli.update_inventory import collect_runtime_inventory, print_update_plan
@@ -1991,20 +1989,11 @@ def _update_preflight_handled(args) -> bool:
     # --check never reports git state for an image-managed install. Prints the real update command,
     # records a `refused` receipt and exits 2 (refused-by-contract, distinct from exit 1 errors).
     from hermes_cli.update_contract import evaluate_update_admission, record_refusal_receipt
-    fleet_preview = fleet is not None and (getattr(args, "plan", False) or getattr(args, "check", False))
-    refusal = (evaluate_update_admission(PROJECT_ROOT, fleet=True) if fleet
-               else evaluate_update_admission(PROJECT_ROOT))
+    refusal = evaluate_update_admission(PROJECT_ROOT)
     if refusal is not None:
         print(refusal.message)
-        if not fleet_preview:
-            record_refusal_receipt(refusal)
+        record_refusal_receipt(refusal)
         sys.exit(2)
-
-    if fleet_preview:
-        from hermes_cli.update_fleet_target import preview_fleet_target
-
-        preview_fleet_target(fleet, PROJECT_ROOT)
-        return True
 
     if getattr(args, "check", False):
         # --check honors --branch so its answer matches what update would pull.
@@ -2033,9 +2022,6 @@ def cmd_update(args):
     from hermes_cli.update_owning_install import retarget_to_owning_install
 
     retarget_to_owning_install(PROJECT_ROOT)
-    from hermes_cli.update_fleet_target import select_update_target
-
-    select_update_target(args, PROJECT_ROOT)
     if _update_preflight_handled(args):
         return
     gateway_mode = getattr(args, "gateway", False)

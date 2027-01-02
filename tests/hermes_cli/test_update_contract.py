@@ -18,6 +18,7 @@ from hermes_cli.image_provenance import read_image_provenance
 from hermes_cli.update_contract import (
     UpdateRefusal,
     evaluate_update_admission,
+    operator_managed_refusal,
     record_refusal_receipt,
 )
 
@@ -265,4 +266,8 @@ def test_managed_externally_refuses_before_any_layer(tmp_path):
     assert refusal.update_command == "git fetch fork" and "git fetch fork" in refusal.message
 
     config.save_config({"updates": {"managed_externally": ""}})
-    assert evaluate_update_admission(tmp_path) is None or evaluate_update_admission(tmp_path).code != "managed-externally"
+    assert operator_managed_refusal() is None
+
+    config.get_config_path().write_text("updates: [unclosed", encoding="utf-8")
+    refusal = evaluate_update_admission(tmp_path)
+    assert refusal is not None and refusal.code == "managed-externally"
