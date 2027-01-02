@@ -62,6 +62,10 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
             "switch to the requested branch first (auto-stashing any "
             "uncommitted changes).")
     update_parser.add_argument(
+        "--fleet", action="store_true",
+        help="Deploy updates.pinned_branch from updates.deploy_remote, including on managed hosts. "
+             "Use --plan or --check to preview. Incompatible with --branch and --channel.")
+    update_parser.add_argument(
         "--switch-branch", action="store_true", default=False,
         help="With updates.parked_branch_strategy: update_in_place configured, "
             "override it for this run: switch to the update target and update "

@@ -2251,6 +2251,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "updates": {
         # Passive version/banner checks only; explicit `hermes update --check` remains enabled.
         "check": True,
+        # Deployment command shown when standard updates refuse an externally managed install.
+        "managed_externally": "",
+        "deploy_remote": "",  # Remote name for --fleet.
+        # Branch a bare `hermes update` uses when neither --branch nor --channel is given
+        # (e.g. a host parked on a fork base branch). Empty = channel default.
+        "pinned_branch": "",
         # Pre-update backup. quick = snapshot small critical state (pairing JSONs, cron jobs,
         # config.yaml, .env, auth.json, profile DBs) into <HERMES_HOME>/state-snapshots/, skipping
         # files >1 GiB; restore via ``/snapshot``. full = quick PLUS a ``hermes backup`` zip in
