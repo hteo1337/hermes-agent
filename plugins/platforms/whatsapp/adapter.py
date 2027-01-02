@@ -22,7 +22,6 @@ from gateway.platforms._shared import (
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
 from hermes_cli._subprocess_compat import windows_detach_flags
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
-from tools import process_tree
 from hermes_constants import (ensure_private_store, find_node_executable, get_hermes_dir, with_hermes_node_path)
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -361,7 +360,7 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
     import psutil
     with suppress(psutil.NoSuchProcess):
         parent = psutil.Process(proc.pid)
-        for child in process_tree.children(parent, recursive=True):
+        for child in parent.children(recursive=True):
             with suppress(psutil.NoSuchProcess):
                 getattr(child, action)()
         getattr(parent, action)()
