@@ -915,3 +915,21 @@ def test_a_release_whose_ledger_is_only_in_the_backend_schema_does_not_predate_t
         200, "SCHEMA_SQL = 'CREATE TABLE IF NOT EXISTS session_admissions (seq INTEGER)'\n")
 
     assert source_check._github_predates_runtime("fixture/fork", sha, home / "runtime.json") is False
+
+
+def test_check_follows_the_root_update_policy(installation):
+    from hermes_cli import config
+    from hermes_cli.source_check import check_for_updates
+
+    _root, linked, home, _base, head, responses, requests, _git = installation
+    branch_path = "/repos/fixture/fork/commits/base%2Fv1"
+    responses[branch_path] = (200, head)
+    config.save_config({"updates": {"pinned_branch": "base/v1"}})
+    status = check_for_updates(install_root=linked, home=home, force=True)
+    assert (status.get("branch"), status.get("targetSha")) == ("base/v1", head), status
+    assert requests == [branch_path]
+    for policy in ({"managed_externally": "deploy.sh"}, {"deploy_remote": "fork"}):
+        config.save_config({"updates": {"pinned_branch": "base/v1", "managed_externally": "", **policy}})
+        status = check_for_updates(install_root=linked, home=home, force=True)
+        assert (status["supported"], status["reason"]) == (False, "managed-externally")
+    assert requests == [branch_path]

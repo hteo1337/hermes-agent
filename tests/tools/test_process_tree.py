@@ -28,3 +28,16 @@ def test_darwin_recursive_children_skip_the_process_table_scan(monkeypatch):
     finally:
         proc.kill()
         proc.wait()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc path is macOS-only")
+def test_darwin_children_drop_a_pid_that_is_not_a_child(monkeypatch):
+    stranger = subprocess.Popen(["/bin/sleep", "30"])
+    parent = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        monkeypatch.setattr(process_tree, "darwin_child_pids", lambda pid: {stranger.pid} if pid == parent.pid else set())
+        assert process_tree.children(psutil.Process(parent.pid), recursive=True) == []
+    finally:
+        for proc in (stranger, parent):
+            proc.kill()
+            proc.wait()

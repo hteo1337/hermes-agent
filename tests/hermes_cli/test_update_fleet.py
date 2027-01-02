@@ -207,3 +207,24 @@ def test_fleet_refuses_damaged_checkout_inside_another_repo(fleet, tmp_path, mon
         assert "enclosing repository" in capsys.readouterr().out
     assert "refs/hermes-update" not in subprocess.run(
         ["git", "show-ref"], cwd=outer, capture_output=True, text=True, check=False).stdout
+
+
+def test_fleet_leaves_unrelated_untracked_files_alone(fleet):
+    config.save_config({"updates": {**fleet.settings, "non_interactive_local_changes": "discard"}})
+    (fleet.root / "notes.txt").write_text("mine", encoding="utf-8")
+    fleet.invoke("--fleet", "--yes")
+
+    assert (fleet.root / "notes.txt").read_text(encoding="utf-8") == "mine"
+    assert git(fleet.root, "rev-parse", "HEAD") == fleet.target
+
+
+def test_fleet_replaces_a_tracked_file_with_a_directory(fleet):
+    (fleet.fork / "content.txt").unlink()
+    (fleet.fork / "content.txt").mkdir()
+    (fleet.fork / "content.txt/part").write_text("nested", encoding="utf-8")
+    git(fleet.root, "fetch", "fork", "main")
+    git(fleet.root, "checkout", "--detach", "FETCH_HEAD")
+    target = commit(fleet.fork, "nested")
+    fleet.invoke("--fleet", "--yes")
+
+    assert git(fleet.root, "rev-parse", "HEAD") == target

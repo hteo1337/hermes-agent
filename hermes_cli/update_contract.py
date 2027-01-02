@@ -94,10 +94,9 @@ def _operator_managed_refusal() -> Optional[UpdateRefusal]:
     ``hermes update`` (CLI, dashboard or Desktop fan-out) to a channel target.
     """
     try:
-        from hermes_cli.config import load_config
+        from hermes_cli.update_fleet_target import read_update_settings
 
-        updates = (load_config() or {}).get("updates") or {}
-        how = updates.get("managed_externally") if isinstance(updates, dict) else None
+        how = read_update_settings().get("managed_externally")
     except Exception as exc:
         logger.debug("managed_externally config read failed: %s", exc)
         return None

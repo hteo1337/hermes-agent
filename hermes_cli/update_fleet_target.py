@@ -135,12 +135,14 @@ def _checkout_problem(git, root: Path) -> str | None:
 
 
 def read_update_settings() -> dict:
+    """The ``updates`` mapping of the Hermes root config: every profile shares one checkout, so one policy."""
     from ruamel.yaml.error import YAMLError
 
     from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.update_channel import channel_config_path
 
     try:
-        updates = load_user_config_effective(fail_closed=True, backup=False).get("updates")
+        updates = load_user_config_effective(channel_config_path(), fail_closed=True, backup=False).get("updates")
     except (OSError, TypeError, ValueError, YAMLError) as exc:
         raise ValueError("Could not read update settings from config.yaml.") from exc
     if updates is not None and not isinstance(updates, dict):
@@ -151,7 +153,7 @@ def read_update_settings() -> dict:
 def _fleet_git(root: Path) -> list[str]:
     """Resolve Git as the ordinary updater does, and refuse a checkout Git resolves elsewhere."""
     from hermes_cli._subprocess_compat import expose_pm_git
-    from hermes_cli.update_cmd import _base_git_cmd, _locate_real_git
+    from hermes_cli.update_cmd import _base_git_cmd, _locate_real_git, _map_ssl_cert_file_for_git
     from hermes_cli.update_cmd_git import _enclosing_repo_of_checkout, _git_is_trampoline
 
     try:
@@ -166,6 +168,7 @@ def _fleet_git(root: Path) -> list[str]:
                              "install Git for Windows, then re-run the fleet update.")
         print(f"⚠ Detected a broken git trampoline; switching to real git at {real_git}")
         git = [str(real_git), *git[1:]]
+    _map_ssl_cert_file_for_git(git)
     if enclosing := _enclosing_repo_of_checkout(git, root):
         raise ValueError(f"Git resolves this checkout to the enclosing repository {enclosing}; refusing the fleet update.")
     return git
@@ -210,14 +213,20 @@ def _refuse_path_collisions(git, root: Path, pre: str, target: str) -> None:
 
     from hermes_cli.update_cmd import _git_run
 
-    additions = _git_run(git, ["diff", "--name-only", "-z", "--no-renames",
-                              "--diff-filter=A", pre, target], root, check=True).stdout
-    for added in filter(None, additions.split("\0")):
+    def changed(kind: str) -> list[str]:
+        out = _git_run(git, ["diff", "--name-only", "-z", "--no-renames",
+                             f"--diff-filter={kind}", pre, target], root, check=True).stdout
+        return [name for name in out.split("\0") if name]
+
+    removed = set(changed("D"))  # tracked and verified clean, so the checkout itself clears them
+    for added in changed("A"):
         path = PurePosixPath(added)
         for entry in (*reversed(path.parents[:-1]), path):
             try:
                 mode = (root / entry).lstat().st_mode
             except FileNotFoundError:
+                break
+            if str(entry) in removed:
                 break
             if entry == path or not S_ISDIR(mode):
                 raise OSError(f"Fleet target would replace a pre-existing path at {str(entry)!r}. Move it aside first.")

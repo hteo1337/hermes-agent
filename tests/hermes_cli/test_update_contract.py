@@ -255,14 +255,14 @@ def test_admission_apt_termux_refuses_with_pkg_upgrade(tmp_path, monkeypatch):
     assert "pkg upgrade hermes-agent" in refusal.update_command
 
 
-def test_managed_externally_refuses_before_any_layer(tmp_path, monkeypatch):
+def test_managed_externally_refuses_before_any_layer(tmp_path):
     """A host deployed outside `hermes update` refuses every update surface (TH1-3198)."""
     from hermes_cli import config
 
-    monkeypatch.setattr(config, "load_config", lambda: {"updates": {"managed_externally": " git fetch fork "}})
+    config.save_config({"updates": {"managed_externally": " git fetch fork "}})
     refusal = evaluate_update_admission(tmp_path)
     assert refusal is not None and refusal.code == "managed-externally"
     assert refusal.update_command == "git fetch fork" and "git fetch fork" in refusal.message
 
-    monkeypatch.setattr(config, "load_config", lambda: {"updates": {"managed_externally": ""}})
+    config.save_config({"updates": {"managed_externally": ""}})
     assert evaluate_update_admission(tmp_path) is None or evaluate_update_admission(tmp_path).code != "managed-externally"

@@ -38,20 +38,33 @@ def darwin_child_pids(pid: int) -> Optional[set]:
     return None
 
 
-def _darwin_descendant_pids(pid: int, recursive: bool) -> Optional[list]:
-    """Breadth-first descendant PIDs of *pid* via libproc; None when any lookup fails."""
+def _darwin_descendants(proc, recursive: bool) -> Optional[list]:
+    """Breadth-first descendants of *proc* via libproc; None when any lookup fails.
+
+    Each process is bound to its start time when listed, so a PID reused mid-walk is dropped."""
+    import psutil
     found: list = []
-    seen = {pid}
-    queue = [pid]
+    seen = {proc.pid}
+    queue = [proc]
     while queue:
-        kids = darwin_child_pids(queue.pop(0))
+        parent = queue.pop(0)
+        kids = darwin_child_pids(parent.pid)
         if kids is None:
             return None
+        listed = []
         for kid in sorted(kids - seen):
-            seen.add(kid)
-            found.append(kid)
-            if recursive:
-                queue.append(kid)
+            try:
+                child = psutil.Process(kid)
+                if child.ppid() == parent.pid and parent.create_time() <= child.create_time():
+                    listed.append(child)
+            except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                continue
+        if not parent.is_running():  # its PID may have named another process during the listing
+            continue
+        seen.update(child.pid for child in listed)
+        found.extend(listed)
+        if recursive:
+            queue.extend(listed)
     return found
 
 
@@ -63,16 +76,7 @@ def children(proc, recursive: bool = False) -> list:
     real = psutil.Process
     if not (isinstance(real, type) and real.__module__.startswith("psutil") and isinstance(proc, real)):  # stand-ins keep their own children()
         return proc.children(recursive=recursive)
-    pids = _darwin_descendant_pids(proc.pid, recursive)
-    if pids is None:
-        return proc.children(recursive=recursive)
-    parent_started = proc.create_time()
-    found = []
-    for pid in pids:
-        try:
-            child = psutil.Process(pid)
-            if parent_started <= child.create_time():  # an older "child" is a reused PID
-                found.append(child)
-        except (psutil.NoSuchProcess, psutil.ZombieProcess):
-            continue
-    return found
+    if not proc.is_running():
+        raise psutil.NoSuchProcess(proc.pid)
+    found = _darwin_descendants(proc, recursive)
+    return proc.children(recursive=recursive) if found is None else found

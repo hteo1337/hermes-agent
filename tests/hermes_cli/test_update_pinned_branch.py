@@ -2,26 +2,39 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from hermes_cli import config
 from hermes_cli.main import _apply_pinned_branch
+from hermes_constants import get_hermes_home
 
 
-def test_pinned_branch_defaults_branch_only_without_explicit_target(monkeypatch):
-    monkeypatch.setattr(config, "load_config", lambda: {"updates": {"pinned_branch": " base/v0.23.4 "}})
+def resolve(**target):
+    args = SimpleNamespace(**{"branch": None, "channel": None, **target})
+    _apply_pinned_branch(args)
+    return args.branch
 
-    bare = SimpleNamespace(branch=None, channel=None)
-    _apply_pinned_branch(bare)
-    assert bare.branch == "base/v0.23.4"
 
-    explicit = SimpleNamespace(branch="main", channel=None)
-    _apply_pinned_branch(explicit)
-    assert explicit.branch == "main"
+def test_pinned_branch_defaults_branch_only_without_explicit_target():
+    config.save_config({"updates": {"pinned_branch": " base/v0.23.4 "}})
+    assert resolve() == "base/v0.23.4"
+    assert resolve(branch="main") == "main"
+    assert resolve(channel="stable") is None
+    config.save_config({"updates": {"pinned_branch": ""}})
+    assert resolve() is None
 
-    channel = SimpleNamespace(branch=None, channel="stable")
-    _apply_pinned_branch(channel)
-    assert channel.branch is None
 
-    monkeypatch.setattr(config, "load_config", lambda: {"updates": {"pinned_branch": ""}})
-    empty = SimpleNamespace(branch=None, channel=None)
-    _apply_pinned_branch(empty)
-    assert empty.branch is None
+def test_named_profile_uses_the_root_pin(monkeypatch):
+    config.save_config({"updates": {"pinned_branch": "base/v1"}})
+    profile = get_hermes_home() / "profiles" / "work"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text("updates:\n  pinned_branch: main\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    assert resolve() == "base/v1"
+
+
+def test_pin_on_another_remote_needs_a_fleet_update(capsys):
+    config.save_config({"updates": {"pinned_branch": "base/v1", "deploy_remote": "fork"}})
+    with pytest.raises(SystemExit) as exc:
+        resolve()
+    assert exc.value.code == 2 and "hermes update --fleet" in capsys.readouterr().out

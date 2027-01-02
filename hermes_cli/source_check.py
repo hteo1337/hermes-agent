@@ -284,6 +284,20 @@ def _unsupported_reason(stamp: dict, root: Path, *, explicit_root: bool, embedde
     return None
 
 
+def _operator_policy(updates) -> tuple[Optional[str], Optional[str]]:
+    """``(refusal, pinned branch)`` from the root ``updates`` config, as ``hermes update`` applies it."""
+    def text(key: str) -> Optional[str]:
+        value = updates.get(key) if isinstance(updates, dict) else None
+        return (value.strip() or None) if isinstance(value, str) else None
+
+    pinned, remote = text("pinned_branch"), text("deploy_remote")
+    if how := text("managed_externally"):
+        return f"Updates on this host are managed outside Hermes. Deploy with: {how}", pinned
+    if pinned and remote not in (None, "origin"):
+        return f"This host deploys {pinned} from remote '{remote}'. Run `hermes update --fleet`.", pinned
+    return None, pinned
+
+
 def _installed_git(git: str) -> str:
     """``git`` as given, unless it is a bare ``git`` PATH lacks: then the git ``hermes update`` runs.
 
@@ -672,6 +686,11 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         channel_config = profile_config
     else:
         channel_config = read_channel_config(raw_home)
+    operator, pinned = _operator_policy(channel_config.get("updates"))
+    if operator:
+        return {**result, "reason": "managed-externally", "message": operator}
+    if branch is None and channel is None and pinned:
+        branch, channel = pinned, "main"  # what a bare `hermes update` applies
     channel = resolve_update_channel(channel_config, root) if channel is None else validate_name(channel)
     forward_only = rides_default_channel(channel_record(channel_config, root), channel, root)
     co = _read_checkout(root, _installed_git(git), embedded)

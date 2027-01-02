@@ -2020,18 +2020,23 @@ def _update_preflight_handled(args) -> bool:
 
 
 def _apply_pinned_branch(args) -> None:
-    """Default ``--branch`` to ``updates.pinned_branch`` when neither --branch nor --channel is given."""
+    """Default ``--branch`` to ``updates.pinned_branch`` when neither --branch nor --channel is given.
+
+    The ordinary updater only reads ``origin``, so a pin that lives on another remote is refused here."""
     if getattr(args, "branch", None) or getattr(args, "channel", None):
         return
-    try:
-        from hermes_cli.config import load_config
+    from hermes_cli.update_fleet_target import read_update_settings
 
-        updates = (load_config() or {}).get("updates") or {}
-        pinned = updates.get("pinned_branch") if isinstance(updates, dict) else None
-    except Exception as exc:
-        logger.debug("pinned_branch config read failed: %s", exc)
-        return
+    try:
+        updates = read_update_settings()
+    except ValueError as exc:
+        print(f"✗ {exc} Fix it, then re-run the update.")
+        sys.exit(2)
+    pinned, remote = updates.get("pinned_branch"), updates.get("deploy_remote")
     if isinstance(pinned, str) and pinned.strip():
+        if isinstance(remote, str) and remote.strip() not in ("", "origin") and not updates.get("managed_externally"):
+            print(f"✗ This host deploys {pinned.strip()} from remote '{remote.strip()}'. Run `hermes update --fleet`.")
+            sys.exit(2)
         args.branch = pinned.strip()
         print(f"→ Using pinned branch {args.branch} (updates.pinned_branch)")
 
