@@ -28,6 +28,7 @@ from hermes_cli.local_runtime.binaries import runtimes_root
 from hermes_cli.local_runtime.endpoint import child_query
 from hermes_cli.local_runtime.processes import server_child_env, spawn_server
 from hermes_cli.process_identity import release_process_group_once_empty, stop_owned_group_survivors
+from tools import process_tree
 
 logger = logging.getLogger(__name__)
 
@@ -389,12 +390,12 @@ class LlamaServerSupervisor:
             timeouts += (psutil.TimeoutExpired,)
             if verified_root:
                 # Recovery retains the birth identity; never rebuild it from a PID.
-                children = proc.children(recursive=True)
+                children = process_tree.children(proc, recursive=True)
                 if not proc.is_running():
                     raise psutil.NoSuchProcess(proc.pid)
             else:
                 with suppress(psutil.Error):
-                    children = psutil.Process(proc.pid).children(recursive=True)
+                    children = process_tree.children(psutil.Process(proc.pid), recursive=True)
         try:
             for child in children:
                 _quiet(child.terminate)

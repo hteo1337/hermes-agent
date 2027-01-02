@@ -54,6 +54,7 @@ from terminal_backends.remote_common import COMMAND_ENV_VAR, bash_argv, bash_env
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
 from pm.lookup import one_store_lookup
+from tools import process_tree
 
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -1198,7 +1199,7 @@ def _snapshot_descendants(pid: int) -> list:
     except ImportError:
         return []
     try:
-        return psutil.Process(pid).children(recursive=True)
+        return process_tree.children(psutil.Process(pid), recursive=True)
     except Exception:
         logger.debug("psutil descendant snapshot failed for pid %s", pid, exc_info=True)
         return []

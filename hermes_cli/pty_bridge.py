@@ -20,6 +20,7 @@ import termios  # windows-footgun: ok — POSIX-only module by design (see docst
 import threading
 import time
 from typing import Callable, Optional, Sequence
+from tools import process_tree
 
 try:
     import ptyprocess  # type: ignore
@@ -354,7 +355,7 @@ class PtyBridge:
                 try:
                     import psutil  # type: ignore
 
-                    non_leader_descendants = psutil.Process(self._proc.pid).children(recursive=True)
+                    non_leader_descendants = process_tree.children(psutil.Process(self._proc.pid), recursive=True)
                 except Exception:
                     non_leader_descendants = []
             pgid = None

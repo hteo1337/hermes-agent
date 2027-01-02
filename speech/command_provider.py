@@ -28,6 +28,7 @@ from typing import Any, Dict, FrozenSet, Optional
 
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from utils import is_truthy_value
+from tools import process_tree
 
 
 def shell_quote_context(command_template: str, position: int) -> Optional[str]:
@@ -113,7 +114,7 @@ def _signal_process_tree(psutil: Any, proc: subprocess.Popen, method: str) -> No
     """Apply ``terminate``/``kill`` to *proc* and all descendants (best effort)."""
     try:
         parent = psutil.Process(proc.pid)
-        for child in parent.children(recursive=True):
+        for child in process_tree.children(parent, recursive=True):
             try:
                 getattr(child, method)()
             except psutil.NoSuchProcess:

@@ -32,6 +32,7 @@ from gateway.status_pid_records import own_start_time, writer_stamp
 from gateway.status_served import without_previous_roster
 from gateway.status_taskkill import taskkill_tree
 from utils import atomic_json_write
+from tools import process_tree
 
 if sys.platform == "win32":
     import msvcrt
@@ -1735,7 +1736,7 @@ def _snapshot_gateway_children(pid: int) -> list:
         return []
     try:
         import psutil  # type: ignore
-        return psutil.Process(int(pid)).children(recursive=True)
+        return process_tree.children(psutil.Process(int(pid)), recursive=True)
     except Exception:
         logger.debug("Could not snapshot children of gateway PID %d", pid, exc_info=True)
         return []

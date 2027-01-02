@@ -32,6 +32,7 @@ from typing import Literal
 from agent.deadline import poll_until
 from agent.proxy_bypass import is_loopback_host
 from hermes_constants import get_hermes_home
+from tools import process_tree
 
 logger = logging.getLogger(__name__)
 
@@ -936,7 +937,7 @@ def close_browser_holding_profile(src: str, timeout: float = 15.0) -> tuple[bool
     targets = list(procs)
     for p in procs:
         with contextlib.suppress(*gone_errs):
-            targets.extend(p.children(recursive=True))
+            targets.extend(process_tree.children(p, recursive=True))
     for p in targets:
         with contextlib.suppress(*gone_errs):
             p.terminate()

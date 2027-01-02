@@ -23,6 +23,7 @@ from hermes_cli.process_identity import release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
 from tools.mcp.models import ServerSpec
+from tools import process_tree
 from tools.mcp.models import (
     _key_name,
     _key_scope,
@@ -494,7 +495,7 @@ def _snapshot_child_pids() -> set[int]:
     except (FileNotFoundError, OSError, ValueError):
         pass
     try:
-        return {c.pid for c in psutil.Process(my_pid).children()}
+        return {c.pid for c in process_tree.children(psutil.Process(my_pid))}
     except Exception:
         return set()
 

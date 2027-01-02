@@ -50,6 +50,7 @@ from utils import atomic_write_text
 from hermes_cli.local_runtime.bootstrap import stop_generation as _stop_generation
 from hermes_cli.local_runtime.endpoint import _state_endpoint, child_query
 from hermes_cli.local_runtime.gguf import SPLIT_PART_RE, model_id_from_stem, split_parts
+from tools import process_tree
 
 logger = logging.getLogger(__name__)
 
@@ -843,7 +844,7 @@ def _stop_and_confirm() -> None:
         # The number of a crashed server is free for reuse: never wait for a stranger.
         alive = own.proc is not None and own.proc.poll() is None
         root = _quiet(lambda: psutil.Process(own.proc.pid), None) if alive else None
-    tree = [] if root is None else [root, *_quiet(lambda: root.children(recursive=True), [])]
+    tree = [] if root is None else [root, *_quiet(lambda: process_tree.children(root, recursive=True), [])]
     if own is None:
         bootstrap._stop_state_server()
     else:

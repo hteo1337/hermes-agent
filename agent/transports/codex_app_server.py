@@ -20,6 +20,7 @@ from typing import Any, Optional
 from agent.deadline import kill_process_tree
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from terminal_backends.local import served_model_cli_env
+from tools import process_tree
 
 MIN_CODEX_VERSION = (0, 125, 0)
 
@@ -57,7 +58,7 @@ def _snapshot_descendants(pid: int) -> list[Any]:
     """psutil handles for ``pid``'s current descendants ([] when psutil is unavailable)."""
     try:
         import psutil
-        return psutil.Process(int(pid)).children(recursive=True)
+        return process_tree.children(psutil.Process(int(pid)), recursive=True)
     except Exception:
         return []
 

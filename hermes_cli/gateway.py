@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from hermes_cli import _startup_fast, gateway_service_owner, gateway_service_writes, setup_platforms, version_info
+from tools import process_tree
 
 # UV's bundled Python ships a minimal PATH; ensure launchctl/systemctl are discoverable.
 if os.name == "posix":
@@ -909,7 +910,7 @@ def find_windows_gateway_services(
             service_name = next(iter(service_names_by_pid[service_pid]))
             service_process = psutil_module.Process(service_pid)
             service_create_time = float(service_process.create_time())
-            descendant_processes = service_process.children(recursive=True)
+            descendant_processes = process_tree.children(service_process, recursive=True)
             descendants = frozenset(int(child.pid) for child in descendant_processes)
             if int(profile_process.pid) not in descendants:
                 continue
