@@ -84,27 +84,18 @@ def _steward_refusal(steward: str) -> UpdateRefusal:
     return UpdateRefusal(code=steward, message=steward_update_message(steward), update_command=command)
 
 
-def operator_managed_refusal() -> Optional[UpdateRefusal]:
-    """Refusal when the root config's ``updates.managed_externally`` names the operator's own deploy path.
+def managed_externally_command(project_root: Path) -> Optional[str]:
+    """Operator's deploy command from ``.hermes/managed-externally``, or ``None`` when Hermes may update itself.
 
-    An unreadable config refuses too: a fork host must not move to a release because its policy is unknown."""
-    from hermes_cli.update_channel import read_channel_config
-
+    The marker sits in the checkout, not in a home's config: every HERMES_HOME that shares the checkout obeys it."""
+    marker = Path(project_root) / ".hermes" / "managed-externally"
     try:
-        updates = read_channel_config().get("updates") or {}
-        how = str(updates.get("managed_externally") or "").strip()
-    except Exception:
-        logger.warning("updates.managed_externally could not be read", exc_info=True)
-        return UpdateRefusal(
-            "managed-externally",
-            "✗ Could not read the update policy from config.yaml, so no update was applied.\n"
-            "  Fix the file, then run `hermes update` again.", "hermes update")
-    if not how:
+        return marker.read_text(encoding="utf-8-sig").strip() or "see the host's operator"
+    except FileNotFoundError:
         return None
-    return UpdateRefusal(
-        "managed-externally",
-        "✗ Updates on this host are managed outside `hermes update` (updates.managed_externally).\n"
-        f"  Deploy with: {how}\n  No update was applied; your install is unchanged.", how)
+    except (OSError, UnicodeDecodeError):
+        logger.warning("%s could not be read; refusing updates", marker, exc_info=True)
+        return "see the host's operator"
 
 
 def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
@@ -116,8 +107,11 @@ def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
     if is_commit_build(project_root):
         return UpdateRefusal("commit-build", COMMIT_BUILD_UPDATE_MESSAGE, "")
 
-    if (managed := operator_managed_refusal()) is not None:
-        return managed
+    if (how := managed_externally_command(project_root)) is not None:
+        return UpdateRefusal(
+            "managed-externally",
+            "✗ This checkout is deployed outside `hermes update` (.hermes/managed-externally).\n"
+            f"  Deploy with: {how}\n  No update was applied; your install is unchanged.", how)
 
     # Layer 1: baked provenance marker — authoritative when present.
     try:

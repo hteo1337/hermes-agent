@@ -520,14 +520,14 @@ async def _build_update_check_payload(*, force: bool, profile: Optional[str]) ->
     from hermes_cli.update_contract import evaluate_update_admission
 
     refusal = evaluate_update_admission(root)
-    if refusal is not None and refusal.code == "launcher-environment":
+    if refusal is not None and refusal.code in ("launcher-environment", "managed-externally"):
         return {
-            "install_method": "launcher-environment",
+            "install_method": refusal.code,
             "current_version": get_version_info().derived_version,
             "behind": None,
             "update_available": False, "can_apply": False,
             "channel_selectable": False,
-            "update_command": "", "message": refusal.message,
+            "update_command": refusal.update_command, "message": refusal.message,
         }
 
     install_method = detect_install_method(root)

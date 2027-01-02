@@ -18,7 +18,7 @@ from hermes_cli.image_provenance import read_image_provenance
 from hermes_cli.update_contract import (
     UpdateRefusal,
     evaluate_update_admission,
-    operator_managed_refusal,
+    managed_externally_command,
     record_refusal_receipt,
 )
 
@@ -257,17 +257,16 @@ def test_admission_apt_termux_refuses_with_pkg_upgrade(tmp_path, monkeypatch):
 
 
 def test_managed_externally_refuses_before_any_layer(tmp_path):
-    """A host deployed outside `hermes update` refuses every update surface (TH1-3198)."""
-    from hermes_cli import config
+    """A checkout deployed outside `hermes update` refuses for every home that shares it (TH1-3198)."""
+    marker = tmp_path / ".hermes" / "managed-externally"
+    marker.parent.mkdir()
+    assert managed_externally_command(tmp_path) is None
 
-    config.save_config({"updates": {"managed_externally": " git fetch fork "}})
+    marker.write_text(" git fetch fork \n", encoding="utf-8")
     refusal = evaluate_update_admission(tmp_path)
     assert refusal is not None and refusal.code == "managed-externally"
     assert refusal.update_command == "git fetch fork" and "git fetch fork" in refusal.message
 
-    config.save_config({"updates": {"managed_externally": ""}})
-    assert operator_managed_refusal() is None
-
-    config.get_config_path().write_text("updates: [unclosed", encoding="utf-8")
+    marker.write_bytes(b"\xff\xfe\xff")
     refusal = evaluate_update_admission(tmp_path)
     assert refusal is not None and refusal.code == "managed-externally"

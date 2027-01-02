@@ -652,6 +652,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         rides_default_channel,
     )
     from hermes_cli.release_channels import validate_name
+    from hermes_cli.update_contract import managed_externally_command
 
     embedded = (os.environ.get("HERMES_REVISION") or None) if install_root is None else None
     root = Path(install_root if install_root is not None else get_project_root()).resolve()
@@ -663,6 +664,9 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
                                       explicit_root=install_root is not None, embedded=embedded)
     if unsupported:
         return {**result, **unsupported}
+    if (how := managed_externally_command(root)) is not None:
+        return {**result, "reason": "managed-externally",
+                "message": f"Updates on this host are managed outside Hermes. Deploy with: {how}"}
     profile_config: dict | None = None
     if passive:
         profile_config = require_readable_config_before_write(home / "config.yaml")
@@ -672,10 +676,6 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         channel_config = profile_config
     else:
         channel_config = read_channel_config(raw_home)
-    updates = channel_config.get("updates")
-    if how := str((updates.get("managed_externally") if isinstance(updates, dict) else None) or "").strip():
-        return {**result, "reason": "managed-externally",
-                "message": f"Updates on this host are managed outside Hermes. Deploy with: {how}"}
     channel = resolve_update_channel(channel_config, root) if channel is None else validate_name(channel)
     forward_only = rides_default_channel(channel_record(channel_config, root), channel, root)
     co = _read_checkout(root, _installed_git(git), embedded)

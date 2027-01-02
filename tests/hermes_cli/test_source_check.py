@@ -918,11 +918,11 @@ def test_a_release_whose_ledger_is_only_in_the_backend_schema_does_not_predate_t
 
 
 def test_check_reports_a_host_managed_outside_hermes(installation):
-    from hermes_cli import config
     from hermes_cli.source_check import check_for_updates
 
     _root, linked, home, _base, _head, _responses, requests, _git = installation
-    config.save_config({"updates": {"managed_externally": "deploy.sh"}})
+    (linked / ".hermes").mkdir(exist_ok=True)
+    (linked / ".hermes" / "managed-externally").write_text("deploy.sh", encoding="utf-8")
     status = check_for_updates(install_root=linked, home=home, force=True)
     assert (status["supported"], status["reason"]) == (False, "managed-externally")
     assert requests == []
