@@ -168,6 +168,12 @@
     "kind": "bare_which"
   },
   {
+    "path": "hermes_cli/gateway_wsl_unit.py",
+    "symbol": "drop_repeated_interop_dirs",
+    "kind": "bare_which",
+    "reason": "asks whether the caller's own PATH carries the Windows tools, as _build_wsl_interop_paths does; nothing found is executed"
+  },
+  {
     "path": "hermes_cli/gateway.py",
     "symbol": "_ensure_linger_enabled",
     "kind": "bare_which"
