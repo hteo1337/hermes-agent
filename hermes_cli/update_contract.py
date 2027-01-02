@@ -97,7 +97,7 @@ def _operator_managed_refusal() -> Optional[UpdateRefusal]:
         from hermes_cli.update_fleet_target import read_update_settings
 
         how = read_update_settings().get("managed_externally")
-    except Exception as exc:
+    except ValueError as exc:
         logger.debug("managed_externally config read failed: %s", exc)
         return None
     if not isinstance(how, str) or not how.strip():

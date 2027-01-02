@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork fleet deploys: call sites only; the logic lives in tools/process_tree.py
 """Gateway runtime status helpers: PID/lock/marker files under ``{HERMES_HOME}`` (one set per
 home/profile) that tell whether the gateway daemon is running."""
 

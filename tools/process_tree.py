@@ -42,7 +42,7 @@ def _darwin_descendants(proc, recursive: bool) -> Optional[list]:
     """Breadth-first descendants of *proc* via libproc; None when any lookup fails.
 
     Each process is bound to its start time when listed, so a PID reused mid-walk is dropped."""
-    import psutil
+    import psutil  # health: allow PLC0415 -- psutil is optional on Termux, where this module still loads
     found: list = []
     seen = {proc.pid}
     queue = [proc]
@@ -72,7 +72,7 @@ def children(proc, recursive: bool = False) -> list:
     """Same contract as ``psutil.Process.children``; libproc-backed on macOS, psutil elsewhere."""
     if sys.platform != "darwin":
         return proc.children(recursive=recursive)
-    import psutil
+    import psutil  # health: allow PLC0415 -- psutil is optional on Termux, where this module still loads
     real = psutil.Process
     if not (isinstance(real, type) and real.__module__.startswith("psutil") and isinstance(proc, real)):  # stand-ins keep their own children()
         return proc.children(recursive=recursive)

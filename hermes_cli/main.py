@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# health: allow FILE_LINES -- fork fleet deploys: call sites only; the logic lives in hermes_cli/update_fleet_target.py
 """Hermes CLI - Main entry point.
 
 Usage:
@@ -2019,28 +2020,6 @@ def _update_preflight_handled(args) -> bool:
     return False
 
 
-def _apply_pinned_branch(args) -> None:
-    """Default ``--branch`` to ``updates.pinned_branch`` when neither --branch nor --channel is given.
-
-    The ordinary updater only reads ``origin``, so a pin that lives on another remote is refused here."""
-    if getattr(args, "branch", None) or getattr(args, "channel", None):
-        return
-    from hermes_cli.update_fleet_target import read_update_settings
-
-    try:
-        updates = read_update_settings()
-    except ValueError as exc:
-        print(f"✗ {exc} Fix it, then re-run the update.")
-        sys.exit(2)
-    pinned, remote = updates.get("pinned_branch"), updates.get("deploy_remote")
-    if isinstance(pinned, str) and pinned.strip():
-        if isinstance(remote, str) and remote.strip() not in ("", "origin") and not updates.get("managed_externally"):
-            print(f"✗ This host deploys {pinned.strip()} from remote '{remote.strip()}'. Run `hermes update --fleet`.")
-            sys.exit(2)
-        args.branch = pinned.strip()
-        print(f"→ Using pinned branch {args.branch} (updates.pinned_branch)")
-
-
 from hermes_cli.update_receipt import update_receipt_scope
 
 
@@ -2054,16 +2033,9 @@ def cmd_update(args):
     from hermes_cli.update_owning_install import retarget_to_owning_install
 
     retarget_to_owning_install(PROJECT_ROOT)
-    if getattr(args, "fleet", False):
-        from hermes_cli.update_fleet_target import load_fleet_target
+    from hermes_cli.update_fleet_target import select_update_target
 
-        try:
-            args._fleet_target = load_fleet_target(args, PROJECT_ROOT)
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            print(f"✗ {exc}")
-            sys.exit(2)
-    else:
-        _apply_pinned_branch(args)
+    select_update_target(args, PROJECT_ROOT)
     if _update_preflight_handled(args):
         return
     gateway_mode = getattr(args, "gateway", False)

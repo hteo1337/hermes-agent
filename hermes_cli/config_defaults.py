@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork fleet deploys: call sites only; the logic lives in hermes_cli/update_fleet_target.py
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing

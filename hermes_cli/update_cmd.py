@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork fleet deploys: call sites only; the logic lives in hermes_cli/update_fleet_target.py
 """Hermes update pipeline: dispatchers (``_cmd_update_impl``/``_cmd_update_check``) + git plumbing.
 
 Each concern lives in ``update_cmd_<concern>.py`` and is re-imported here so

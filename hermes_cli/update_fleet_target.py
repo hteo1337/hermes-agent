@@ -287,3 +287,26 @@ def pin_fleet_commit(fleet: FleetTarget, root: Path, *, force: bool) -> str:
     _refuse_path_collisions(git, root, pre, target)
     print(f"→ Fleet target: {fleet.label} @ {target}")
     return target
+
+
+def select_update_target(args, root: Path) -> None:
+    """Set the fleet target for ``--fleet``, or default ``--branch`` to ``updates.pinned_branch``.
+
+    The ordinary updater only reads ``origin``, so a pin that lives on another remote is refused here."""
+    try:
+        if getattr(args, "fleet", False):
+            args._fleet_target = load_fleet_target(args, root)
+            return
+        if getattr(args, "branch", None) or getattr(args, "channel", None):
+            return
+        updates = read_update_settings()
+        pinned, remote = ((updates.get(key) or "") for key in ("pinned_branch", "deploy_remote"))
+        if not isinstance(pinned, str) or not pinned.strip():
+            return
+        if str(remote).strip() not in ("", "origin") and not updates.get("managed_externally"):
+            raise ValueError(f"This host deploys {pinned.strip()} from remote '{remote}'. Run `hermes update --fleet`.")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"✗ {exc}")
+        sys.exit(2)
+    args.branch = pinned.strip()
+    print(f"→ Using pinned branch {args.branch} (updates.pinned_branch)")

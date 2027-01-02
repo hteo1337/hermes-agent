@@ -5,13 +5,13 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import config
-from hermes_cli.main import _apply_pinned_branch
+from hermes_cli.update_fleet_target import select_update_target
 from hermes_constants import get_hermes_home
 
 
 def resolve(**target):
     args = SimpleNamespace(**{"branch": None, "channel": None, **target})
-    _apply_pinned_branch(args)
+    select_update_target(args, get_hermes_home())
     return args.branch
 
 
