@@ -93,8 +93,8 @@ def operator_managed_refusal() -> Optional[UpdateRefusal]:
     try:
         updates = read_channel_config().get("updates") or {}
         how = str(updates.get("managed_externally") or "").strip()
-    except Exception as exc:
-        logger.debug("updates.managed_externally could not be read: %s", exc)
+    except Exception:
+        logger.warning("updates.managed_externally could not be read", exc_info=True)
         return UpdateRefusal(
             "managed-externally",
             "✗ Could not read the update policy from config.yaml, so no update was applied.\n"
